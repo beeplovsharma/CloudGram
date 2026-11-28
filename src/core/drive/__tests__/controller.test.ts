@@ -3,7 +3,7 @@ import { createMemoryStorage } from "@/adapters/memory/memoryStorage";
 import { AuthError } from "../../ports/telegramAuth";
 import type { LocalFile, StorageChannel } from "../../ports/storage";
 import { encodeEntry } from "../catalog";
-import { DriveController, partName, sliceSource, SpeedMeter, splitIntoParts } from "../controller";
+import { copyName, DriveActionError, DriveController, joinPath, parentOf, partName, sliceSource, SpeedMeter, splitIntoParts } from "../controller";
 
 function localFile(name: string, size: number, type = "text/plain"): LocalFile & { reads: [number, number][] } {
   const reads: [number, number][] = [];
@@ -434,5 +434,145 @@ describe("automatic speed", () => {
     await settled(drive);
     expect(storage.files.setSpeed).toHaveBeenCalledTimes(1);
     expect(drive.getState().speed).toEqual({ choice: "max", active: "max" });
+  });
+});
+
+describe("rename, move and copy", () => {
+  async function withFile() {
+    const storage = createMemoryStorage();
+    const { drive } = setup(storage);
+    await drive.load();
+    drive.upload([localFile("report.pdf", 5)], "/Work");
+    await settled(drive);
+    return { drive, storage };
+  }
+
+  it("renames a file, and the change survives a reload", async () => {
+    const { drive, storage } = await withFile();
+    await drive.rename("id-1", "  final.pdf ");
+    expect(drive.getState().items[0].name).toBe("final.pdf");
+    const again = setup(storage).drive;
+    await again.load();
+    expect(again.getState().items[0].name).toBe("final.pdf");
+  });
+
+  it("refuses a blank name without writing anything", async () => {
+    const { drive, storage } = await withFile();
+    const before = storage.messages.size;
+    await expect(drive.rename("id-1", "   ")).rejects.toBeInstanceOf(DriveActionError);
+    expect(storage.messages.size).toBe(before);
+  });
+
+  it("moves files, skipping ones already there", async () => {
+    const { drive, storage } = await withFile();
+    const before = storage.messages.size;
+    await drive.move(["id-1"], "/Work");
+    expect(storage.messages.size).toBe(before);
+    await drive.move(["id-1"], "/Archive");
+    expect(drive.getState().items[0].folderPath).toBe("/Archive");
+  });
+
+  it("copies without uploading again, naming a copy beside the original", async () => {
+    const { drive, storage } = await withFile();
+    const upload = vi.spyOn(storage.files, "uploadPart");
+    await drive.copy(["id-1"], "/Work");
+    await drive.copy(["id-1"], "/Other");
+    expect(upload).not.toHaveBeenCalled();
+    const names = drive.getState().items.map((i) => `${i.folderPath}/${i.name}`).sort();
+    expect(names).toEqual(["/Other/report.pdf", "/Work/report (copy).pdf", "/Work/report.pdf"]);
+    const parts = new Set(drive.getState().items.map((i) => JSON.stringify(i.parts)));
+    expect(parts.size).toBe(1);
+  });
+
+  it("reports a failed save as a message for the user", async () => {
+    const { drive, storage } = await withFile();
+    vi.spyOn(storage.log, "append").mockRejectedValueOnce(new AuthError("network"));
+    await expect(drive.rename("id-1", "x")).rejects.toThrow("Lost the connection to Telegram.");
+    expect(drive.getState().items[0].name).toBe("report.pdf");
+  });
+
+  it("works on seeded files such as demo samples", async () => {
+    const drive = new DriveController(createMemoryStorage(), {
+      seed: [{ id: "s1", name: "sample.txt", size: 1, folderPath: "/", modifiedAt: 0 }],
+    });
+    await drive.load();
+    await drive.rename("s1", "renamed.txt");
+    expect(drive.getState().items).toMatchObject([{ id: "s1", name: "renamed.txt" }]);
+  });
+
+  it("names copies like file managers do", () => {
+    expect(copyName("report.pdf")).toBe("report (copy).pdf");
+    expect(copyName("README")).toBe("README (copy)");
+    expect(copyName(".env")).toBe(".env (copy)");
+  });
+});
+
+describe("folders", () => {
+  async function ready() {
+    const storage = createMemoryStorage();
+    const { drive } = setup(storage);
+    await drive.load();
+    return { drive, storage };
+  }
+
+  it("creates an empty folder that survives a reload", async () => {
+    const { drive, storage } = await ready();
+    expect(await drive.createFolder("/", "  Projects ")).toBe("/Projects");
+    expect(await drive.createFolder("/Projects", "2026")).toBe("/Projects/2026");
+    expect(drive.getState().folders).toEqual(["/Projects", "/Projects/2026"]);
+    const again = setup(storage).drive;
+    await again.load();
+    expect(again.getState().folders).toEqual(["/Projects", "/Projects/2026"]);
+  });
+
+  it.each([
+    ["a blank name", "  ", "up to 255"],
+    ["a slash", "a/b", "“/”"],
+    ["dots", "..", "another name"],
+  ])("refuses %s", async (_, name, message) => {
+    const { drive } = await ready();
+    await expect(drive.createFolder("/", name)).rejects.toThrow(message);
+  });
+
+  it("refuses a folder that already exists, even one only implied by a file", async () => {
+    const { drive } = await ready();
+    drive.upload([localFile("a.txt", 1)], "/Photos");
+    await settled(drive);
+    await expect(drive.createFolder("/", "Photos")).rejects.toThrow("already here");
+  });
+
+  it("renames a folder with its files and subfolders", async () => {
+    const { drive } = await ready();
+    await drive.createFolder("/", "Old");
+    await drive.createFolder("/Old", "Sub");
+    drive.upload([localFile("a.txt", 1)], "/Old/Sub");
+    await settled(drive);
+    expect(await drive.renameFolder("/Old", "New")).toBe("/New");
+    expect(drive.getState().items[0].folderPath).toBe("/New/Sub");
+    expect(drive.getState().folders.sort()).toEqual(["/New", "/New/Sub"]);
+  });
+
+  it("refuses to rename onto an existing folder", async () => {
+    const { drive } = await ready();
+    await drive.createFolder("/", "A");
+    await drive.createFolder("/", "B");
+    await expect(drive.renameFolder("/A", "B")).rejects.toThrow("already here");
+  });
+
+  it("moves a folder, but never into itself", async () => {
+    const { drive } = await ready();
+    await drive.createFolder("/", "A");
+    await drive.createFolder("/A", "Inner");
+    await drive.createFolder("/", "Target");
+    await expect(drive.moveFolder("/A", "/A/Inner")).rejects.toThrow("inside itself");
+    expect(await drive.moveFolder("/A", "/Target")).toBe("/Target/A");
+    expect(drive.getState().folders.sort()).toEqual(["/Target", "/Target/A", "/Target/A/Inner"]);
+  });
+
+  it("joins and splits paths", () => {
+    expect(joinPath("/", "a")).toBe("/a");
+    expect(joinPath("/a", "b")).toBe("/a/b");
+    expect(parentOf("/a/b")).toBe("/a");
+    expect(parentOf("/a")).toBe("/");
   });
 });

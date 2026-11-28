@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Catalog, decodeEntry, encodeEntry, ENTRY_PREFIX, type AddFileEntry } from "../catalog";
+import { Catalog, decodeEntry, encodeEntry, ENTRY_PREFIX, isWithin, type AddFileEntry } from "../catalog";
 
 const entry: AddFileEntry = {
   op: "add",
@@ -28,7 +28,7 @@ describe("catalog entries", () => {
   it("ignores messages that are not entries", () => {
     expect(decodeEntry("hello")).toBeNull();
     expect(decodeEntry(`${ENTRY_PREFIX}{not json`)).toBeNull();
-    expect(decodeEntry(wire({ op: "rename" }))).toBeNull();
+    expect(decodeEntry(wire({ op: "delete-everything" }))).toBeNull();
   });
 
   it.each([
@@ -68,5 +68,129 @@ describe("Catalog", () => {
     catalog.applyLog({ messageId: 4, text: encodeEntry({ ...entry, name: "copy.pdf" }) });
     catalog.applyLog({ messageId: 2, text: encodeEntry({ ...entry, id: "older" }) });
     expect(catalog.items.map((item) => item.name)).toEqual([entry.name]);
+  });
+});
+
+describe("rename, move and copy entries", () => {
+  const add = (catalog: Catalog) => catalog.applyLog({ messageId: 1, text: encodeEntry(entry) });
+
+  it("round-trip through message text", () => {
+    for (const change of [
+      { op: "rename", id: "f1", name: "new.pdf", at: 5 },
+      { op: "move", id: "f1", folder: "/Archive", at: 6 },
+      { op: "copy", id: "f2", from: "f1", name: "copy.pdf", folder: "/", at: 7 },
+    ] as const) {
+      expect(decodeEntry(encodeEntry(change))).toEqual(change);
+    }
+  });
+
+  it.each([
+    ["a rename to a blank name", { op: "rename", id: "f1", name: " ", at: 1 }],
+    ["a move to a relative folder", { op: "move", id: "f1", folder: "x", at: 1 }],
+    ["a copy without a source", { op: "copy", id: "f2", name: "a", folder: "/", at: 1 }],
+  ])("rejects %s", (_, change) => {
+    expect(decodeEntry(ENTRY_PREFIX + JSON.stringify(change))).toBeNull();
+  });
+
+  it("renames and moves a file in place", () => {
+    const catalog = new Catalog();
+    add(catalog);
+    catalog.applyLog({ messageId: 2, text: encodeEntry({ op: "rename", id: "f1", name: "new.pdf", at: 9 }) });
+    catalog.applyLog({ messageId: 3, text: encodeEntry({ op: "move", id: "f1", folder: "/Archive", at: 9 }) });
+    expect(catalog.items).toMatchObject([{ id: "f1", name: "new.pdf", folderPath: "/Archive", modifiedAt: entry.at }]);
+  });
+
+  it("copies a file onto the same stored messages", () => {
+    const catalog = new Catalog();
+    add(catalog);
+    catalog.apply({ op: "copy", id: "f2", from: "f1", name: "copy.pdf", folder: "/", at: 9 });
+    const copy = catalog.items.find((item) => item.id === "f2");
+    expect(copy).toMatchObject({ name: "copy.pdf", folderPath: "/", modifiedAt: 9, size: 30, parts: entry.parts });
+    // The original is untouched.
+    expect(catalog.items.find((item) => item.id === "f1")?.folderPath).toBe("/Work/2026");
+  });
+
+  it("skips changes to files it doesn't have", () => {
+    const catalog = new Catalog();
+    catalog.apply({ op: "rename", id: "ghost", name: "x", at: 1 });
+    catalog.apply({ op: "copy", id: "f2", from: "ghost", name: "x", folder: "/", at: 1 });
+    expect(catalog.items).toEqual([]);
+  });
+
+  it("gives the same result when its own entries are replayed", () => {
+    const catalog = new Catalog();
+    add(catalog);
+    const rename = { op: "rename", id: "f1", name: "b", at: 2 } as const;
+    const copy = { op: "copy", id: "f2", from: "f1", name: "b", folder: "/", at: 3 } as const;
+    catalog.apply(rename);
+    catalog.apply(copy);
+    const before = catalog.items;
+    catalog.applyLog({ messageId: 2, text: encodeEntry(rename) });
+    catalog.applyLog({ messageId: 3, text: encodeEntry(copy) });
+    expect(catalog.items).toEqual(before);
+  });
+});
+
+describe("folder entries", () => {
+  const file = (id: string, folder: string): AddFileEntry => ({ ...entry, id, folder });
+
+  it("round-trip through message text", () => {
+    for (const change of [
+      { op: "mkdir", path: "/Work/New", at: 1 },
+      { op: "mvdir", path: "/Work/New", to: "/Archive/Old", at: 2 },
+    ] as const) {
+      expect(decodeEntry(encodeEntry(change))).toEqual(change);
+    }
+  });
+
+  it.each([
+    ["making the root", { op: "mkdir", path: "/", at: 1 }],
+    ["moving a folder into itself", { op: "mvdir", path: "/A", to: "/A/B", at: 1 }],
+    ["moving the root", { op: "mvdir", path: "/", to: "/B", at: 1 }],
+  ])("rejects %s", (_, change) => {
+    expect(decodeEntry(ENTRY_PREFIX + JSON.stringify(change))).toBeNull();
+  });
+
+  it("keeps empty folders it was told about", () => {
+    const catalog = new Catalog();
+    catalog.apply({ op: "mkdir", path: "/Empty", at: 1 });
+    expect(catalog.folders).toEqual(["/Empty"]);
+    expect(catalog.hasFolder("/Empty")).toBe(true);
+  });
+
+  it("moves a folder with everything below it, and nothing else", () => {
+    const catalog = new Catalog();
+    catalog.apply(file("a", "/Work"));
+    catalog.apply(file("b", "/Work/2026"));
+    catalog.apply(file("c", "/Workshop"));
+    catalog.apply({ op: "mkdir", path: "/Work/Empty", at: 1 });
+    catalog.apply({ op: "mvdir", path: "/Work", to: "/Archive/Work", at: 2 });
+    const where = Object.fromEntries(catalog.items.map((i) => [i.id, i.folderPath]));
+    expect(where).toEqual({ a: "/Archive/Work", b: "/Archive/Work/2026", c: "/Workshop" });
+    expect(catalog.folders.sort()).toEqual(["/Archive/Work", "/Archive/Work/Empty"]);
+    expect(catalog.hasFolder("/Work")).toBe(false);
+  });
+
+  it("reads its own entries back without applying them twice", () => {
+    // Rename /A to /B, then upload into a new /A. Replaying the rename would wrongly move the new file.
+    const catalog = new Catalog();
+    catalog.applyOwn(1, file("old", "/A"));
+    const rename = { op: "mvdir", path: "/A", to: "/B", at: 2 } as const;
+    catalog.applyOwn(2, rename);
+    const later = file("new", "/A");
+    catalog.applyOwn(3, later);
+    for (const [messageId, change] of [[1, file("old", "/A")], [2, rename], [3, later]] as const) {
+      catalog.applyLog({ messageId, text: encodeEntry(change) });
+    }
+    const where = Object.fromEntries(catalog.items.map((i) => [i.id, i.folderPath]));
+    expect(where).toEqual({ old: "/B", new: "/A" });
+    expect(catalog.lastMessageId).toBe(3);
+  });
+
+  it("knows which paths are inside a folder", () => {
+    expect(isWithin("/A/B", "/A")).toBe(true);
+    expect(isWithin("/A", "/A")).toBe(true);
+    expect(isWithin("/AB", "/A")).toBe(false);
+    expect(isWithin("/anything", "/")).toBe(true);
   });
 });

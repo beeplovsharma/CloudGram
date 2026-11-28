@@ -1,10 +1,19 @@
+import type { HTMLAttributes, ReactElement } from "react";
 import type { DriveItem } from "@/core/drive/types";
 import { extensionBadge, formatModified, formatSize } from "@/core/drive/view";
 
 interface FileListProps {
   files: DriveItem[];
   now: Date;
+  /** Wraps each file, for example in a right-click menu. */
+  wrap?: (file: DriveItem, node: ReactElement) => ReactElement;
+  /** Extra attributes for each file, such as drag handlers. */
+  itemProps?: (file: DriveItem) => HTMLAttributes<HTMLElement>;
 }
+
+const none = () => ({});
+
+const asIs = (_: DriveItem, node: ReactElement) => node;
 
 const COLUMNS =
   "grid grid-cols-[minmax(0,1fr)_72px] items-center md:grid-cols-[minmax(0,1fr)_156px_120px_96px]";
@@ -18,7 +27,7 @@ function Badge({ name }: { name: string }) {
   );
 }
 
-export function FileTable({ files, now }: FileListProps) {
+export function FileTable({ files, now, wrap = asIs, itemProps = none }: FileListProps) {
   return (
     <div role="table" aria-label="Files" className="cg-panel rounded-[32px] pb-2">
       <div
@@ -30,11 +39,12 @@ export function FileTable({ files, now }: FileListProps) {
         <span role="columnheader" className="hidden md:block">Modified</span>
         <span role="columnheader" className="text-right">Size</span>
       </div>
-      {files.map((file) => (
+      {files.map((file) => wrap(file,
         <div
           key={file.id}
+          {...itemProps(file)}
           role="row"
-          className={`cg-row ${COLUMNS} mx-2 h-14 rounded-2xl pr-[17px] pl-[10px] hover:bg-(--cg-hover)`}
+          className={`cg-row cg-glass-hover ${COLUMNS} mx-2 h-14 rounded-2xl pr-[17px] pl-[10px]`}
         >
           <span role="cell" className="flex min-w-0 items-center gap-3 pr-3">
             <Badge name={file.name} />
@@ -51,14 +61,14 @@ export function FileTable({ files, now }: FileListProps) {
   );
 }
 
-export function FileGrid({ files, now }: FileListProps) {
+export function FileGrid({ files, now, wrap = asIs, itemProps = none }: FileListProps) {
   return (
     <ul
       aria-label="Files"
       className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(180px,1fr))]"
     >
-      {files.map((file) => (
-        <li key={file.id} className="cg-panel cg-tile min-w-0 rounded-[26px] p-3">
+      {files.map((file) => wrap(file,
+        <li key={file.id} {...itemProps(file)} className="cg-panel cg-tile cg-glass-hover min-w-0 rounded-[26px] p-3">
           <div className="grid h-24 place-items-center rounded-[18px] bg-(--cg-field)">
             <Badge name={file.name} />
           </div>

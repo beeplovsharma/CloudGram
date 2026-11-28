@@ -1,0 +1,226 @@
+/**
+ * Right-click menus and the dialogs they open. Menus and dialogs render into
+ * the drive's themed root (see ThemeRoot), so they pick up its colours and are
+ * never clipped by a scrolling list.
+ */
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import * as ContextMenu from "@radix-ui/react-context-menu";
+import * as Dialog from "@radix-ui/react-dialog";
+import { Folder, Home } from "lucide-react";
+import { folderName, ROOT } from "@/core/drive/view";
+
+export const ThemeRoot = createContext<HTMLElement | null>(null);
+
+const MENU = "cg-panel cg-menu z-50 min-w-52 rounded-2xl p-1.5 text-sm";
+const ITEM =
+  "flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 cg-glass-hover";
+
+export interface MenuEntry {
+  label: string;
+  icon?: ReactNode;
+  onSelect?: () => void;
+  /** Shown faded on the right, such as "Soon". */
+  hint?: string;
+  disabled?: boolean;
+}
+
+/** Opens `items` on right-click (or long-press) of `children`. A null entry draws a divider. */
+export function RightClickMenu({ items, children }: { items: (MenuEntry | null)[]; children: ReactElement }) {
+  const root = useContext(ThemeRoot);
+  return (
+    <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
+      <ContextMenu.Portal container={root}>
+        <ContextMenu.Content className={MENU} collisionPadding={8}>
+          {items.map((item, index) =>
+            item ? (
+              <ContextMenu.Item key={item.label} className={ITEM} disabled={item.disabled || !item.onSelect} onSelect={item.onSelect}>
+                <span className="grid size-4 shrink-0 place-items-center text-(--cg-muted)">{item.icon}</span>
+                <span className="flex-1">{item.label}</span>
+                {item.hint && <span className="text-xs text-(--cg-faint)">{item.hint}</span>}
+              </ContextMenu.Item>
+            ) : (
+              <ContextMenu.Separator key={`divider-${index}`} className="my-1 h-px bg-(--cg-line)" />
+            )
+          )}
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+  );
+}
+
+function Modal(props: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+  const root = useContext(ThemeRoot);
+  return (
+    <Dialog.Root open={props.open} onOpenChange={(open) => !open && props.onClose()}>
+      <Dialog.Portal container={root}>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          className="cg-panel cg-menu fixed top-1/2 left-1/2 z-50 w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-[28px] p-5"
+        >
+          <Dialog.Title className="text-base font-semibold">{props.title}</Dialog.Title>
+          {props.children}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+const BUTTON = "h-10 rounded-full px-5 text-sm font-semibold disabled:opacity-50";
+const PRIMARY = `${BUTTON} bg-(--cg-accent) text-(--cg-on-accent) hover:brightness-105`;
+const SECONDARY = `${BUTTON} text-(--cg-muted) hover:bg-(--cg-hover) hover:text-(--cg-text)`;
+
+/** Runs an async action, keeping the dialog open with the error if it fails. */
+function useSubmit<T>(action: (value: T) => Promise<void>, onDone: () => void) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async (value: T) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await action(value);
+      onDone();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, submit };
+}
+
+function Footer({ busy, error, label, onClose, disabled }: { busy: boolean; error: string | null; label: string; onClose: () => void; disabled?: boolean }) {
+  return (
+    <>
+      {error && <p role="alert" className="mt-3 text-sm text-(--cg-danger)">{error}</p>}
+      <div className="mt-5 flex justify-end gap-2">
+        <button type="button" onClick={onClose} className={SECONDARY}>Cancel</button>
+        <button type="submit" disabled={busy || disabled} className={PRIMARY}>{busy ? "Saving…" : label}</button>
+      </div>
+    </>
+  );
+}
+
+export interface NameRequest {
+  title: string;
+  /** Starting text. */
+  initial: string;
+  confirmLabel: string;
+  /** Select the name up to its extension, as file managers do when renaming files. */
+  keepExtension?: boolean;
+  onSubmit: (name: string) => Promise<void>;
+}
+
+/** Asks for a name: new folder, or renaming a file or folder. */
+export function NameDialog({ request, onClose }: { request: NameRequest | null; onClose: () => void }) {
+  const [value, setValue] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const { busy, error, submit } = useSubmit((name: string) => request!.onSubmit(name), onClose);
+
+  useEffect(() => {
+    if (!request) return;
+    setValue(request.initial);
+    const { initial, keepExtension } = request;
+    const dot = keepExtension ? initial.lastIndexOf(".") : -1;
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(0, dot > 0 ? dot : initial.length);
+    });
+  }, [request]);
+
+  return (
+    <Modal open={request !== null} onClose={onClose} title={request?.title ?? ""}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit(value);
+        }}
+      >
+        <input
+          ref={input}
+          aria-label="Name"
+          value={value}
+          maxLength={255}
+          onChange={(event) => setValue(event.target.value)}
+          className="mt-4 h-11 w-full rounded-full border border-(--cg-line) bg-(--cg-field) px-4 text-sm outline-none focus:border-(--cg-accent)"
+        />
+        <Footer busy={busy} error={error} label={request?.confirmLabel ?? "Save"} onClose={onClose} disabled={!value.trim()} />
+      </form>
+    </Modal>
+  );
+}
+
+export interface FolderPick {
+  title: string;
+  confirmLabel: string;
+  /** Where the things being moved or copied are now; marked "current". */
+  from: string;
+  /** Folder chosen at first. */
+  initial: string;
+  /** Folders that can't be picked, such as the one already holding them. */
+  blocked?: (path: string) => boolean;
+  onPick: (folder: string) => Promise<void>;
+}
+
+/** Every folder, with all its parents, sorted so children follow parents. */
+export function folderTree(paths: Iterable<string>): string[] {
+  const all = new Set<string>([ROOT]);
+  for (const path of paths) {
+    const parts = path.split("/").filter(Boolean);
+    for (let i = 1; i <= parts.length; i++) all.add(`/${parts.slice(0, i).join("/")}`);
+  }
+  return [...all].sort((a, b) => (a === ROOT ? -1 : b === ROOT ? 1 : a.localeCompare(b)));
+}
+
+export function FolderPickerDialog(props: { pick: FolderPick | null; folders: string[]; onClose: () => void }) {
+  const { pick, folders, onClose } = props;
+  const [chosen, setChosen] = useState<string>(ROOT);
+  const { busy, error, submit } = useSubmit((folder: string) => pick!.onPick(folder), onClose);
+  useEffect(() => setChosen(pick?.initial ?? ROOT), [pick]);
+  const tree = useMemo(() => folderTree(folders), [folders]);
+  if (!pick) return null;
+  const blocked = (path: string) => pick.blocked?.(path) ?? false;
+
+  return (
+    <Modal open onClose={onClose} title={pick.title}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit(chosen);
+        }}
+      >
+        <div role="listbox" aria-label="Folders" className="mt-4 max-h-[45dvh] overflow-y-auto rounded-2xl border border-(--cg-line) p-1">
+          {tree.map((path) => {
+            const depth = path === ROOT ? 0 : path.split("/").length - 1;
+            const selected = chosen === path;
+            const off = blocked(path);
+            return (
+              <button
+                key={path}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                aria-disabled={off}
+                disabled={off}
+                onClick={() => setChosen(path)}
+                onDoubleClick={() => {
+                  setChosen(path);
+                  void submit(path);
+                }}
+                style={{ paddingLeft: `${12 + depth * 16}px` }}
+                className={`flex h-9 w-full items-center gap-2 rounded-xl pr-3 text-left text-sm disabled:opacity-40 ${selected ? "bg-(--cg-nav-active) font-semibold text-(--cg-accent-text)" : "cg-glass-hover"}`}
+              >
+                {path === ROOT ? <Home className="size-4 shrink-0" /> : <Folder className="size-4 shrink-0" />}
+                <span className="truncate">{path === ROOT ? "My files" : folderName(path)}</span>
+                {path === pick.from && <span className="ml-auto text-xs text-(--cg-faint)">current</span>}
+              </button>
+            );
+          })}
+        </div>
+        <Footer busy={busy} error={error} label={pick.confirmLabel} onClose={onClose} disabled={blocked(chosen)} />
+      </form>
+    </Modal>
+  );
+}

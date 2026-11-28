@@ -12,13 +12,14 @@ import { authController, demoMode } from "./session";
 type Preferences = ReturnType<typeof usePreferences>;
 
 function Drive({ preferences }: { preferences: Preferences }) {
-  // One controller per sign-in: the Drive unmounts when the user logs out.
-  const drive = useMemo(() => new DriveController(authController.openStorage()), []);
-  const state = useSyncExternalStore(drive.subscribe, drive.getState);
   const sample = useMemo(
     () => (demoMode ? buildSampleDrive(new Date()) : { items: [], folderPaths: [], pinned: [] }),
     []
   );
+  // One controller per sign-in: the Drive unmounts when the user logs out.
+  // Demo samples are seeded in, so renaming or moving them works too.
+  const drive = useMemo(() => new DriveController(authController.openStorage(), { seed: sample.items, seedFolders: sample.folderPaths }), [sample]);
+  const state = useSyncExternalStore(drive.subscribe, drive.getState);
   useEffect(() => {
     void drive.load();
     return drive.cancelAll;
@@ -33,7 +34,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [uploading]);
 
-  const items = useMemo(() => [...sample.items, ...state.items], [sample.items, state.items]);
+  const items = state.items;
   const loadState =
     state.status === "loading"
       ? { status: "loading" as const, message: "Loading your files…" }
@@ -44,7 +45,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
   return (
     <DriveScreen
       items={items}
-      folderPaths={sample.folderPaths}
+      folderPaths={state.folders}
       pinned={sample.pinned}
       storage={{ usedBytes: totalBytes(items) }}
       newMenu={{
@@ -67,6 +68,15 @@ function Drive({ preferences }: { preferences: Preferences }) {
         onClearFinished: drive.clearFinished,
       }}
       loadState={loadState}
+      fileActions={{
+        onRename: drive.rename,
+        onMove: drive.move,
+        onCopy: drive.copy,
+        onCreateFolder: drive.createFolder,
+        onRenameFolder: drive.renameFolder,
+        onMoveFolder: drive.moveFolder,
+      }}
+      onRefresh={drive.load}
       theme={preferences.theme}
       onThemeChange={preferences.setTheme}
       view={preferences.view}

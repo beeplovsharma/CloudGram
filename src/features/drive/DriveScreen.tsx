@@ -1,7 +1,19 @@
 import "./theme.css";
 import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { LayoutGrid, List } from "lucide-react";
-import type { UploadTask } from "@/core/drive/controller";
+import {
+  Copy,
+  Download,
+  FolderInput,
+  FolderOpen,
+  FolderPlus,
+  LayoutGrid,
+  List,
+  Pencil,
+  RefreshCw,
+  Upload,
+} from "lucide-react";
+import { isWithin } from "@/core/drive/catalog";
+import { parentOf, type UploadTask } from "@/core/drive/controller";
 import type { SpeedChoice } from "@/core/drive/autoSpeed";
 import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
 import type {
@@ -14,6 +26,15 @@ import type {
 } from "@/core/drive/types";
 import { childFolders, folderName, listFiles, ROOT } from "@/core/drive/view";
 import { FileGrid, FileTable } from "./FileList";
+import {
+  FolderPickerDialog,
+  NameDialog,
+  RightClickMenu,
+  ThemeRoot,
+  type FolderPick,
+  type MenuEntry,
+  type NameRequest,
+} from "./menus";
 import { FolderCards } from "./FolderCards";
 import { sectionLabel } from "./sections";
 import { Sidebar } from "./Sidebar";
@@ -34,6 +55,18 @@ export interface DriveScreenProps {
   uploadSpeed?: { choice: SpeedChoice; active: TransferSpeed };
   onUploadSpeedChange?: (choice: SpeedChoice) => void;
   uploadActions?: UploadActions;
+  /** File actions offered on right-click. Each rejects with a message for the user. */
+  fileActions?: {
+    onRename: (id: string, name: string) => Promise<void>;
+    onMove: (ids: string[], folder: string) => Promise<void>;
+    onCopy: (ids: string[], folder: string) => Promise<void>;
+    /** Each folder action resolves to the folder's path afterwards. */
+    onCreateFolder: (parent: string, name: string) => Promise<string>;
+    onRenameFolder: (path: string, name: string) => Promise<string>;
+    onMoveFolder: (path: string, parent: string) => Promise<string>;
+  };
+  /** Reloads the file list. */
+  onRefresh?: () => void;
   /** Shown instead of the file list while the catalog loads or fails to. */
   loadState?: { status: "loading" | "error"; message: string; onRetry?: () => void };
   theme: Theme;
@@ -43,7 +76,15 @@ export interface DriveScreenProps {
   onLogout?: () => void;
 }
 
+const CRUMB =
+  "rounded-lg px-1 -mx-1 text-(--cg-muted) hover:text-(--cg-text) data-[drop]:bg-(--cg-accent-soft) data-[drop]:text-(--cg-accent-text)";
 const LABEL = "mt-[30px] mb-2.5 text-[13px] leading-5 font-semibold text-(--cg-muted)";
+
+/** Drag types for moving within the drive, apart from files dragged in from the computer. */
+const FILE_DRAG = "application/x-cloudgram-file";
+const FOLDER_DRAG = "application/x-cloudgram-folder";
+
+type Dragged = { kind: "file"; id: string; name: string; from: string } | { kind: "folder"; path: string };
 
 const VIEWS = [
   { id: "list", label: "List view", icon: List },
@@ -53,6 +94,7 @@ const VIEWS = [
 export function DriveScreen(props: DriveScreenProps) {
   const { items, folderPaths, pinned, storage, newMenu: menu = {} } = props;
   const { onUpload, uploads = [], uploadActions, loadState } = props;
+  const { fileActions, onRefresh } = props;
   const { transfer = null, uploadSpeed = { choice: "auto", active: "standard" }, onUploadSpeedChange } = props;
   const { theme, onThemeChange, view, onViewChange, onLogout } = props;
   const dark = theme === "dark";
@@ -62,6 +104,15 @@ export function DriveScreen(props: DriveScreenProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const [themeRoot, setThemeRoot] = useState<HTMLElement | null>(null);
+  const [naming, setNaming] = useState<NameRequest | null>(null);
+  const [picking, setPicking] = useState<FolderPick | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [dropOver, setDropOver] = useState<string | null>(null);
+  /** What is being dragged inside the drive. Drag data can't be read until the drop. */
+  const dragged = useRef<Dragged | null>(null);
+  /** Folder the file picker uploads into; set just before it opens. */
+  const uploadTarget = useRef<string>(ROOT);
 
   const searching = query.trim() !== "";
   const browsing = section === "my-files" && !searching;
@@ -84,7 +135,204 @@ export function DriveScreen(props: DriveScreenProps) {
 
   // Files go into the folder being browsed, or the top level from other views.
   const uploadFolder = browsing ? folder : ROOT;
-  const newMenu: NewMenuActions = onUpload ? { ...menu, onUpload: () => picker.current?.click() } : menu;
+  const pickFilesFor = (target: string) => {
+    uploadTarget.current = target;
+    picker.current?.click();
+  };
+  const newMenu: NewMenuActions = {
+    ...menu,
+    ...(onUpload ? { onUpload: () => pickFilesFor(uploadFolder) } : {}),
+    ...(fileActions ? { onNewFolder: () => startNewFolder(uploadFolder) } : {}),
+  };
+
+  const allFolders = useMemo(
+    () => [...folderPaths, ...items.filter((item) => !item.trashed).map((item) => item.folderPath)],
+    [folderPaths, items]
+  );
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), notice.error ? 6000 : 3000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  /** Runs an action started without a dialog, such as a drop, and reports how it went. */
+  const report = (action: Promise<unknown>, done: string) =>
+    action.then(
+      () => setNotice({ text: done, error: false }),
+      (error) => setNotice({ text: error instanceof Error ? error.message : "Something went wrong.", error: true })
+    );
+
+  /** Keeps the view on a folder that was just renamed or moved, or that is inside one. */
+  const follow = (from: string, to: string) => {
+    if (section === "my-files" && isWithin(folder, from)) setFolder(to + folder.slice(from.length));
+  };
+
+  const label = (path: string) => (path === ROOT ? "My files" : folderName(path));
+
+  const startNewFolder = (parent: string) =>
+    fileActions &&
+    setNaming({
+      title: "New folder",
+      initial: "Untitled folder",
+      confirmLabel: "Create",
+      onSubmit: async (name) => void (await fileActions.onCreateFolder(parent, name)),
+    });
+
+  const fileMenu = (file: DriveItem): (MenuEntry | null)[] => {
+    const download: MenuEntry = { label: "Download", icon: <Download className="size-4" />, hint: "Soon", disabled: true };
+    if (file.trashed || !fileActions) return [download];
+    return [
+      download,
+      null,
+      {
+        label: "Rename",
+        icon: <Pencil className="size-4" />,
+        onSelect: () =>
+          setNaming({
+            title: "Rename",
+            initial: file.name,
+            confirmLabel: "Rename",
+            keepExtension: true,
+            onSubmit: (name) => fileActions.onRename(file.id, name),
+          }),
+      },
+      {
+        label: "Move to…",
+        icon: <FolderInput className="size-4" />,
+        onSelect: () =>
+          setPicking({
+            title: `Move “${file.name}” to…`,
+            confirmLabel: "Move here",
+            from: file.folderPath,
+            initial: ROOT,
+            blocked: (path) => path === file.folderPath,
+            onPick: (target) => fileActions.onMove([file.id], target),
+          }),
+      },
+      {
+        label: "Copy to…",
+        icon: <Copy className="size-4" />,
+        onSelect: () =>
+          setPicking({
+            title: `Copy “${file.name}” to…`,
+            confirmLabel: "Copy here",
+            from: file.folderPath,
+            initial: file.folderPath,
+            onPick: (target) => fileActions.onCopy([file.id], target),
+          }),
+      },
+    ];
+  };
+
+  const uploadEntry = (target: string, label = "Upload files"): MenuEntry => ({
+    label,
+    icon: <Upload className="size-4" />,
+    onSelect: onUpload ? () => pickFilesFor(target) : undefined,
+  });
+
+  const folderMenu = (path: string): (MenuEntry | null)[] => [
+    { label: "Open", icon: <FolderOpen className="size-4" />, onSelect: () => openFolder(path) },
+    uploadEntry(path, "Upload files here"),
+    ...(fileActions
+      ? [
+          null,
+          {
+            label: "Rename",
+            icon: <Pencil className="size-4" />,
+            onSelect: () =>
+              setNaming({
+                title: "Rename folder",
+                initial: folderName(path),
+                confirmLabel: "Rename",
+                onSubmit: async (name) => follow(path, await fileActions.onRenameFolder(path, name)),
+              }),
+          },
+          {
+            label: "Move to…",
+            icon: <FolderInput className="size-4" />,
+            onSelect: () =>
+              setPicking({
+                title: `Move “${folderName(path)}” to…`,
+                confirmLabel: "Move here",
+                from: parentOf(path),
+                initial: ROOT,
+                // Not into itself, and not where it already is.
+                blocked: (target) => isWithin(target, path) || target === parentOf(path),
+                onPick: async (target) => follow(path, await fileActions.onMoveFolder(path, target)),
+              }),
+          },
+        ]
+      : []),
+  ];
+
+  const backgroundMenu: (MenuEntry | null)[] = [
+    uploadEntry(uploadFolder, browsing && folder !== ROOT ? `Upload to ${folderName(folder)}` : "Upload files"),
+    {
+      label: "New folder",
+      icon: <FolderPlus className="size-4" />,
+      onSelect: fileActions ? () => startNewFolder(uploadFolder) : undefined,
+    },
+    ...(onRefresh ? [null, { label: "Refresh", icon: <RefreshCw className="size-4" />, onSelect: onRefresh }] : []),
+  ];
+
+  // Dragging within the drive: files and folders move onto folders and breadcrumbs.
+  const canDropOn = (item: Dragged | null, target: string): boolean => {
+    if (!item || !fileActions) return false;
+    if (item.kind === "file") return target !== item.from;
+    return !isWithin(target, item.path) && target !== parentOf(item.path);
+  };
+
+  const dragFrom = (item: Dragged) => (event: DragEvent) => {
+    dragged.current = item;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(item.kind === "file" ? FILE_DRAG : FOLDER_DRAG, item.kind === "file" ? item.id : item.path);
+  };
+  const dragEnd = () => {
+    dragged.current = null;
+    setDropOver(null);
+  };
+
+  /** Lets a folder take drops: items from the drive move there, files from the computer upload there. */
+  const dropOnto = (target: string) => ({
+    "data-drop": dropOver === target ? "" : undefined,
+    onDragOver: (event: DragEvent) => {
+      const types = event.dataTransfer.types;
+      const inside = types.includes(FILE_DRAG) || types.includes(FOLDER_DRAG);
+      if (inside ? !canDropOn(dragged.current, target) : !(types.includes("Files") && onUpload)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = inside ? "move" : "copy";
+      setDropOver(target);
+    },
+    onDragLeave: (event: DragEvent) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        setDropOver((current) => (current === target ? null : current));
+      }
+    },
+    onDrop: (event: DragEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setDropOver(null);
+      setDragging(false);
+      const item = dragged.current;
+      dragged.current = null;
+      if (item && fileActions && canDropOn(item, target)) {
+        if (item.kind === "file") {
+          void report(fileActions.onMove([item.id], target), `Moved “${item.name}” to ${label(target)}`);
+        } else {
+          void report(
+            fileActions.onMoveFolder(item.path, target).then((to) => follow(item.path, to)),
+            `Moved “${folderName(item.path)}” to ${label(target)}`
+          );
+        }
+        return;
+      }
+      const dropped = [...event.dataTransfer.files];
+      if (dropped.length && onUpload) onUpload(dropped, target);
+    },
+  });
+
   const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
   const dropHandlers = onUpload
     ? {
@@ -143,7 +391,8 @@ export function DriveScreen(props: DriveScreenProps) {
   const FilesView = view === "grid" ? FileGrid : FileTable;
 
   return (
-    <div className="cg flex h-dvh gap-4 overflow-hidden p-4">
+    <ThemeRoot.Provider value={themeRoot}>
+    <div ref={setThemeRoot} className="cg flex h-dvh gap-4 overflow-hidden p-4">
       <Sidebar {...sidebar} className="hidden lg:flex" />
       {menuOpen && (
         <div className="fixed inset-0 z-40 flex p-3 lg:hidden">
@@ -167,6 +416,7 @@ export function DriveScreen(props: DriveScreenProps) {
           newMenu={newMenu}
         />
 
+        <RightClickMenu items={backgroundMenu}>
         <main
           {...dropHandlers}
           className={`relative min-h-0 flex-1 overflow-y-auto px-1 pb-4 lg:-ml-4 lg:pr-10 lg:pl-6 ${dragging ? "rounded-[32px] outline-2 outline-dashed outline-(--cg-accent) -outline-offset-4" : ""}`}
@@ -175,7 +425,7 @@ export function DriveScreen(props: DriveScreenProps) {
             <h1 className="min-w-0 truncate text-[22px] font-bold tracking-tight">
               {browsing && folder !== ROOT ? (
                 <>
-                  <button type="button" onClick={() => open("my-files")} className="text-(--cg-muted) hover:text-(--cg-text)">
+                  <button type="button" onClick={() => open("my-files")} {...dropOnto(ROOT)} className={CRUMB}>
                     My files
                   </button>
                   {trail.map((path) => (
@@ -184,7 +434,7 @@ export function DriveScreen(props: DriveScreenProps) {
                       {path === folder ? (
                         folderName(path)
                       ) : (
-                        <button type="button" onClick={() => openFolder(path)} className="text-(--cg-muted) hover:text-(--cg-text)">
+                        <button type="button" onClick={() => openFolder(path)} {...dropOnto(path)} className={CRUMB}>
                           {folderName(path)}
                         </button>
                       )}
@@ -217,7 +467,19 @@ export function DriveScreen(props: DriveScreenProps) {
           {folders.length > 0 && (
             <section aria-label="Folders">
               <h2 className={LABEL}>Folders</h2>
-              <FolderCards folders={folders} onOpen={openFolder} />
+              <FolderCards
+                folders={folders}
+                onOpen={openFolder}
+                itemProps={(summary) => ({
+                  draggable: Boolean(fileActions),
+                  onDragStart: dragFrom({ kind: "folder", path: summary.path }),
+                  onDragEnd: dragEnd,
+                  ...dropOnto(summary.path),
+                })}
+                wrap={(summary, node) => (
+                  <RightClickMenu key={summary.path} items={folderMenu(summary.path)}>{node}</RightClickMenu>
+                )}
+              />
             </section>
           )}
 
@@ -233,7 +495,22 @@ export function DriveScreen(props: DriveScreenProps) {
                 )}
               </div>
             ) : files.length > 0 ? (
-              <FilesView files={files} now={new Date()} />
+              <FilesView
+                files={files}
+                now={new Date()}
+                itemProps={(file) =>
+                  fileActions && !file.trashed
+                    ? {
+                        draggable: true,
+                        onDragStart: dragFrom({ kind: "file", id: file.id, name: file.name, from: file.folderPath }),
+                        onDragEnd: dragEnd,
+                      }
+                    : {}
+                }
+                wrap={(file, node) => (
+                  <RightClickMenu key={file.id} items={fileMenu(file)}>{node}</RightClickMenu>
+                )}
+              />
             ) : (
               <p className="cg-panel rounded-[32px] px-6 py-12 text-center text-sm text-(--cg-muted)">
                 {emptyMessage}
@@ -241,6 +518,7 @@ export function DriveScreen(props: DriveScreenProps) {
             )}
           </section>
         </main>
+        </RightClickMenu>
       </div>
 
       {onUpload && (
@@ -253,9 +531,23 @@ export function DriveScreen(props: DriveScreenProps) {
             const files = [...(event.target.files ?? [])];
             // Cleared so that picking the same file again still fires a change.
             event.target.value = "";
-            if (files.length) onUpload(files, uploadFolder);
+            if (files.length) onUpload(files, uploadTarget.current);
           }}
         />
+      )}
+      {fileActions && (
+        <>
+          <NameDialog request={naming} onClose={() => setNaming(null)} />
+          <FolderPickerDialog pick={picking} folders={allFolders} onClose={() => setPicking(null)} />
+        </>
+      )}
+      {notice && (
+        <p
+          role={notice.error ? "alert" : "status"}
+          className={`cg-panel cg-menu fixed bottom-4 left-1/2 z-40 max-w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 rounded-full px-5 py-2.5 text-sm ${notice.error ? "text-(--cg-danger)" : ""}`}
+        >
+          {notice.text}
+        </p>
       )}
       {uploadActions && (
         <UploadPanel
@@ -267,5 +559,6 @@ export function DriveScreen(props: DriveScreenProps) {
         />
       )}
     </div>
+    </ThemeRoot.Provider>
   );
 }

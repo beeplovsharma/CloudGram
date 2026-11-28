@@ -5,8 +5,16 @@
  * however large the library is.
  *
  *   cloudgram/1 {"op":"add","id":"…","name":"a.pdf","size":10,…,"parts":[{"msg":7,"size":10}]}
+ *   cloudgram/1 {"op":"rename","id":"…","name":"b.pdf","at":…}
+ *   cloudgram/1 {"op":"move","id":"…","folder":"/Work","at":…}
+ *   cloudgram/1 {"op":"copy","id":"<new>","name":"a.pdf","folder":"/","at":…} plus the source id
+ *   cloudgram/1 {"op":"mkdir","path":"/Work/New","at":…}
+ *   cloudgram/1 {"op":"mvdir","path":"/Work/New","to":"/Archive/Old","at":…}
  *
- * Unknown operations are skipped, so older versions can read newer logs.
+ * mvdir renames or moves a folder with everything in it, in one entry.
+ * A copy names the same messages as its source, so nothing is uploaded again.
+ * Entries about a file the catalog doesn't have are skipped, and so are
+ * unknown operations, so older versions can read newer logs.
  */
 import type { LogEntry } from "../ports/channelLog";
 import type { DriveItem, StoredPart } from "./types";
@@ -26,15 +34,73 @@ export interface AddFileEntry {
   parts: StoredPart[];
 }
 
-export type CatalogEntry = AddFileEntry;
+export interface RenameEntry {
+  op: "rename";
+  id: string;
+  name: string;
+  at: number;
+}
+
+export interface MoveEntry {
+  op: "move";
+  id: string;
+  folder: string;
+  at: number;
+}
+
+export interface CopyEntry {
+  op: "copy";
+  /** The new file's id. */
+  id: string;
+  from: string;
+  name: string;
+  folder: string;
+  at: number;
+}
+
+export interface MakeFolderEntry {
+  op: "mkdir";
+  path: string;
+  at: number;
+}
+
+/** Renames or moves a folder: every path at or under `path` moves to `to`. */
+export interface MoveFolderEntry {
+  op: "mvdir";
+  path: string;
+  to: string;
+  at: number;
+}
+
+export type CatalogEntry = AddFileEntry | RenameEntry | MoveEntry | CopyEntry | MakeFolderEntry | MoveFolderEntry;
+
+/** Whether `path` is `folder` or inside it. */
+export function isWithin(path: string, folder: string): boolean {
+  return path === folder || (folder === "/" ? path.startsWith("/") : path.startsWith(`${folder}/`));
+}
+
+/** `path` with its `from` prefix replaced by `to`. */
+function rebase(path: string, from: string, to: string): string {
+  return to + path.slice(from.length);
+}
+
+/** Longest file name accepted, in characters. */
+export const MAX_NAME_LENGTH = 255;
 
 /** Telegram allows 4096 characters in a message. */
 export const MAX_ENTRY_LENGTH = 4096;
 
 export function encodeEntry(entry: CatalogEntry): string {
+  if (entry.op !== "add") return ENTRY_PREFIX + JSON.stringify(entry);
   const { op, id, name, size, type, folder, at, parts } = entry;
   const wire = { op, id, name, size, type, folder, at, parts: parts.map((p) => ({ msg: p.messageId, size: p.size })) };
   return ENTRY_PREFIX + JSON.stringify(wire);
+}
+
+/** A trimmed name, or null if it can't be a file name. */
+export function cleanName(input: string): string | null {
+  const name = input.trim();
+  return name && name.length <= MAX_NAME_LENGTH ? name : null;
 }
 
 const isCount = (value: unknown): value is number =>
@@ -43,6 +109,8 @@ const isText = (value: unknown, max = 1024): value is string =>
   typeof value === "string" && value.length <= max;
 const isFolder = (value: unknown): value is string =>
   isText(value) && (value === "/" || /^(\/[^/]+)+$/.test(value));
+const isId = (value: unknown): value is string => isText(value, 64) && value !== "";
+const isName = (value: unknown): value is string => isText(value, MAX_NAME_LENGTH) && value.trim() !== "";
 
 function decodeParts(value: unknown, size: number): StoredPart[] | null {
   if (!Array.isArray(value) || value.length === 0) return null;
@@ -63,10 +131,28 @@ export function decodeEntry(text: string): CatalogEntry | null {
   } catch {
     return null;
   }
-  if (raw?.op !== "add") return null;
-  const { id, name, size, type, folder, at } = raw;
-  if (!isText(id, 64) || !id || !isText(name, 255) || !name.trim() || !isCount(size)) return null;
-  if (!isText(type, 255) || !isFolder(folder) || !isCount(at)) return null;
+  const { op, id, name, size, type, folder, at } = raw ?? {};
+  if (op === "mkdir") return isFolder(raw.path) && raw.path !== "/" && isCount(at) ? { op, path: raw.path, at } : null;
+  if (op === "mvdir") {
+    const { path, to } = raw;
+    if (!isFolder(path) || !isFolder(to) || path === "/" || to === "/" || !isCount(at)) return null;
+    return isWithin(to, path) ? null : { op, path, to, at };
+  }
+  if (!isId(id) || !isCount(at)) return null;
+  switch (op) {
+    case "rename":
+      return isName(name) ? { op, id, name, at } : null;
+    case "move":
+      return isFolder(folder) ? { op, id, folder, at } : null;
+    case "copy":
+      return isId(raw.from) && isName(name) && isFolder(folder) ? { op, id, from: raw.from, name, folder, at } : null;
+    case "add":
+      break;
+    default:
+      return null;
+  }
+  if (!isName(name) || !isCount(size)) return null;
+  if (!isText(type, 255) || !isFolder(folder)) return null;
   const parts = decodeParts(raw.parts, size);
   if (!parts) return null;
   return { op: "add", id, name, size, type, folder, at, parts };
@@ -87,17 +173,85 @@ export function itemFromEntry(entry: AddFileEntry): DriveItem {
 /** The catalog after the given entries, applied in order. */
 export class Catalog {
   private readonly byId = new Map<string, DriveItem>();
-  /** Newest log message applied, to read only what follows next time. */
+  private readonly folderSet = new Set<string>();
+  /**
+   * Log messages this device applied as it wrote them. Reading the log again
+   * skips them: not every entry gives the same result applied twice.
+   */
+  private readonly own = new Set<number>();
+  /** Newest log message read, to read only what follows next time. */
   lastMessageId = 0;
 
   apply(entry: CatalogEntry): void {
-    // An id is added once. A repeat, say from a retried send, changes nothing.
-    if (entry.op === "add" && !this.byId.has(entry.id)) this.byId.set(entry.id, itemFromEntry(entry));
+    const item = "id" in entry ? this.byId.get(entry.id) : undefined;
+    switch (entry.op) {
+      case "add":
+        // An id is added once. A repeat, say from a retried send, changes nothing.
+        if (!item) this.byId.set(entry.id, itemFromEntry(entry));
+        return;
+      case "rename":
+        if (item) this.byId.set(entry.id, { ...item, name: entry.name });
+        return;
+      case "move":
+        if (item) this.byId.set(entry.id, { ...item, folderPath: entry.folder });
+        return;
+      case "copy": {
+        const source = this.byId.get(entry.from);
+        if (item || !source) return;
+        const { starred: _starred, owner: _owner, ...rest } = source;
+        this.byId.set(entry.id, { ...rest, id: entry.id, name: entry.name, folderPath: entry.folder, modifiedAt: entry.at });
+        return;
+      }
+      case "mkdir":
+        this.folderSet.add(entry.path);
+        return;
+      case "mvdir": {
+        const { path, to } = entry;
+        if (isWithin(to, path)) return;
+        for (const [id, file] of this.byId) {
+          if (isWithin(file.folderPath, path)) this.byId.set(id, { ...file, folderPath: rebase(file.folderPath, path, to) });
+        }
+        for (const folder of [...this.folderSet]) {
+          if (!isWithin(folder, path)) continue;
+          this.folderSet.delete(folder);
+          this.folderSet.add(rebase(folder, path, to));
+        }
+        // Keeps the folder visible even if it was only implied by its files.
+        this.folderSet.add(to);
+        return;
+      }
+    }
+  }
+
+  /** Applies an entry this device just wrote as log message `messageId`. */
+  applyOwn(messageId: number, entry: CatalogEntry): void {
+    this.apply(entry);
+    if (messageId > this.lastMessageId) this.own.add(messageId);
+  }
+
+  /** Files and folders that exist without log entries, such as demo samples. */
+  seed(items: readonly DriveItem[], folders: readonly string[] = []): void {
+    for (const item of items) if (!this.byId.has(item.id)) this.byId.set(item.id, item);
+    for (const folder of folders) this.folderSet.add(folder);
+  }
+
+  /** Folders made explicitly, which keeps empty ones visible. */
+  get folders(): string[] {
+    return [...this.folderSet];
+  }
+
+  /** Whether a folder exists, made explicitly or implied by a file in it. */
+  hasFolder(path: string): boolean {
+    if (path === "/" || this.folderSet.has(path)) return true;
+    for (const folder of this.folderSet) if (isWithin(folder, path)) return true;
+    for (const item of this.byId.values()) if (isWithin(item.folderPath, path)) return true;
+    return false;
   }
 
   applyLog(log: LogEntry): void {
     if (log.messageId <= this.lastMessageId) return;
     this.lastMessageId = log.messageId;
+    if (this.own.delete(log.messageId)) return;
     const entry = decodeEntry(log.text);
     if (entry) this.apply(entry);
   }

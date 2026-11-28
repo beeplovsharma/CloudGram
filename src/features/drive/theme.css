@@ -98,3 +98,57 @@ button.cg-panel.cg-panel:hover {
   outline: 2px solid var(--cg-accent);
   outline-offset: 2px;
 }
+
+/*
+ * Glassy blue hover, shared by files, folders and menu items: a faint accent
+ * tint, a hairline accent edge and a soft highlight along the top. Also shown
+ * for the item a menu has highlighted (keyboard included) and for a file whose
+ * right-click menu is open. Kept subtle on purpose.
+ *
+ * Everything is drawn with inset shadows layered over the element's own
+ * background, so tiles and cards keep their fill, and it all fades together:
+ * gradients and backgrounds swapped on hover can't be animated and flicker.
+ * The resting state lists the same shadows, transparent, so they interpolate.
+ */
+.cg {
+  --cg-glass-tint: rgb(90 174 247 / 0.07);
+  --cg-glass-edge: rgb(90 174 247 / 0.16);
+  --cg-glass-shine: rgb(255 255 255 / 0.4);
+}
+
+.dark .cg {
+  --cg-glass-tint: rgb(90 174 247 / 0.07);
+  --cg-glass-edge: rgb(120 190 250 / 0.14);
+  --cg-glass-shine: rgb(255 255 255 / 0.06);
+}
+
+.cg .cg-glass-hover {
+  /* Any shadow the element has at rest, kept underneath. */
+  --cg-glass-base: 0 0 #0000;
+  box-shadow:
+    inset 0 1px 0 #0000,
+    inset 0 0 0 1px #0000,
+    inset 0 0 0 100vmax #0000,
+    var(--cg-glass-base);
+  transition:
+    box-shadow 150ms ease,
+    background-color 150ms ease;
+}
+
+.cg .cg-panel.cg-glass-hover {
+  --cg-glass-base: var(--cg-shadow);
+}
+
+.cg .cg-glass-hover.cg-glass-hover:is(:hover, [data-highlighted], [data-state="open"]):not([data-disabled], :disabled) {
+  box-shadow:
+    inset 0 1px 0 var(--cg-glass-shine),
+    inset 0 0 0 1px var(--cg-glass-edge),
+    inset 0 0 0 100vmax var(--cg-glass-tint),
+    var(--cg-glass-base);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cg .cg-glass-hover {
+    transition: none;
+  }
+}

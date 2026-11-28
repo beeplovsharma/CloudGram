@@ -41,6 +41,19 @@ account sees the same drive.
   Replaying the log gives the drive (`src/core/drive/catalog.ts`). Entries are
   never edited, so a change costs one message however large the library is.
   Other messages and unknown operations are skipped.
+- **Rename, move, copy:** each is one more catalog entry (`rename`, `move`,
+  `copy`). A copy points at the same Telegram messages as its original, so it
+  is instant and takes no extra space. Right-click a file, a folder, or empty
+  space for these actions and for uploading. Download is listed but not built.
+- **Folders:** `mkdir` makes one, so empty folders persist. `mvdir` renames or
+  moves a folder with everything in it, in one entry however many files it
+  holds. Not every entry is safe to apply twice (replaying a folder rename
+  after a later upload into the old name would move that file too), so the
+  catalog remembers which messages it wrote itself and skips them when it
+  reads the log again.
+- **Drag and drop:** drag a file or folder onto a folder card or a breadcrumb
+  to move it there. Files dragged in from the computer upload into the folder
+  they're dropped on, or into the open folder when dropped elsewhere.
 - **Uploads:** the bytes are sent first, as document messages, and then one
   catalog entry names them. A file that hasn't been named in the catalog isn't
   in the drive, so if an upload fails or is cancelled, the parts it already
@@ -97,7 +110,8 @@ adapter.
 1. Downloads, joining split parts back together (`FileSaver` port exists).
 2. Catalog snapshots, so startup doesn't replay the whole log. Today it pages
    through the channel's full history, file messages included.
-3. More catalog operations: rename, move, trash, star, new folder.
+3. More catalog operations: trash, star, selecting several files at once. Trash
+   must keep shared parts while a copy still uses them.
 4. Picking up changes from other devices without a reload.
 
 ## Reference

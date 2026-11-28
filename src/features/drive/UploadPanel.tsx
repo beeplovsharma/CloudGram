@@ -32,7 +32,7 @@ const CHOICES: { id: SpeedChoice; label: string; hint: string }[] = [
 ];
 
 const MENU_ITEM =
-  "flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 data-[highlighted]:bg-(--cg-hover)";
+  "flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 cg-glass-hover";
 
 /** "8/16 chunks · 8 connections · 0.9 s each", with a note when Telegram throttles. */
 function transferSummary(transfer: TransferStats): { line: string; throttled: boolean } {

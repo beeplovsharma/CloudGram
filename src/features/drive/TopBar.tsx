@@ -18,7 +18,7 @@ interface TopBarProps {
 }
 
 const MENU_ITEM =
-  "flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 data-[highlighted]:bg-(--cg-hover)";
+  "flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 cg-glass-hover";
 
 const ROUND =
   "grid size-11 shrink-0 place-items-center rounded-full border border-(--cg-line) bg-(--cg-field)";

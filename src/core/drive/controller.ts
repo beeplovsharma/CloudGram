@@ -13,7 +13,15 @@ import { AuthError } from "../ports/telegramAuth";
 import type { ByteSource, LocalFile, StorageChannel, TransferSpeed, TransferStats } from "../ports/storage";
 import { describeError } from "../auth/messages";
 import { AutoSpeed, type SpeedChoice } from "./autoSpeed";
-import { Catalog, encodeEntry, MAX_ENTRY_LENGTH, type AddFileEntry } from "./catalog";
+import {
+  Catalog,
+  cleanName,
+  isWithin,
+  encodeEntry,
+  MAX_ENTRY_LENGTH,
+  type AddFileEntry,
+  type CatalogEntry,
+} from "./catalog";
 import type { DriveItem, StoredPart } from "./types";
 
 export type UploadStatus =
@@ -41,6 +49,8 @@ export interface DriveState {
   status: "loading" | "ready" | "error";
   error: string | null;
   items: DriveItem[];
+  /** Folders made explicitly, so empty ones show. Others are implied by files. */
+  folders: string[];
   uploads: UploadTask[];
   /** What the transfers are doing, while any upload runs. */
   transfer: TransferStats | null;
@@ -53,7 +63,13 @@ export interface DriveOptions {
   now?: () => number;
   /** Files uploaded at the same time. */
   parallelUploads?: number;
+  /** Files present without catalog entries, such as demo samples. */
+  seed?: DriveItem[];
+  seedFolders?: string[];
 }
+
+/** A change the user asked for could not be saved. The message is for them. */
+export class DriveActionError extends Error {}
 
 /**
  * A few files at once keep the connections busy between one file's last chunk
@@ -87,6 +103,7 @@ const INITIAL: DriveState = {
   status: "loading",
   error: null,
   items: [],
+  folders: [],
   uploads: [],
   transfer: null,
   speed: { choice: "auto", active: "standard" },
@@ -121,6 +138,31 @@ function describeUploadError(error: unknown): string {
   return describeError(error);
 }
 
+/** "/A" and "b" make "/A/b"; the root and "b" make "/b". */
+export function joinPath(parent: string, name: string): string {
+  return parent === "/" ? `/${name}` : `${parent}/${name}`;
+}
+
+export function parentOf(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash <= 0 ? "/" : path.slice(0, slash);
+}
+
+/** A usable folder name: trimmed, not empty, no slashes, not "." or "..". */
+function folderNameOrThrow(input: string): string {
+  const name = cleanName(input);
+  if (!name) throw new DriveActionError("Enter a name of up to 255 characters.");
+  if (name.includes("/")) throw new DriveActionError("Folder names can’t contain “/”.");
+  if (name === "." || name === "..") throw new DriveActionError("Choose another name.");
+  return name;
+}
+
+/** "report.pdf" becomes "report (copy).pdf". */
+export function copyName(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? `${name.slice(0, dot)} (copy)${name.slice(dot)}` : `${name} (copy)`;
+}
+
 const isTerminal = (status: UploadStatus) =>
   status === "done" || status === "failed" || status === "cancelled";
 
@@ -150,6 +192,10 @@ export class DriveController {
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.now = options.now ?? Date.now;
     this.parallel = Math.max(1, options.parallelUploads ?? PARALLEL_UPLOADS);
+    if (options.seed || options.seedFolders) {
+      this.catalog.seed(options.seed ?? [], options.seedFolders);
+      this.state = { ...this.state, items: this.catalog.items, folders: this.catalog.folders };
+    }
   }
 
   getState = (): DriveState => this.state;
@@ -221,6 +267,96 @@ export class DriveController {
     void this.pump();
   };
 
+  /** Gives a file a new name. Rejects with a DriveActionError. */
+  rename = async (id: string, input: string): Promise<void> => {
+    const item = this.item(id);
+    const name = cleanName(input);
+    if (!name) throw new DriveActionError("Enter a name of up to 255 characters.");
+    if (name === item.name) return;
+    await this.record([{ op: "rename", id, name, at: this.now() }]);
+  };
+
+  /** Moves files into `folder`. Rejects with a DriveActionError. */
+  move = async (ids: string[], folder: string): Promise<void> => {
+    const entries: CatalogEntry[] = ids
+      .filter((id) => this.item(id).folderPath !== folder)
+      .map((id) => ({ op: "move", id, folder, at: this.now() }));
+    await this.record(entries);
+  };
+
+  /**
+   * Copies files into `folder`. The copies share the stored messages, so this
+   * is instant whatever the size. Rejects with a DriveActionError.
+   */
+  copy = async (ids: string[], folder: string): Promise<void> => {
+    const entries: CatalogEntry[] = ids.map((from) => {
+      const source = this.item(from);
+      // A copy beside the original needs another name; a too-long one keeps the original's.
+      const name = source.folderPath === folder ? (cleanName(copyName(source.name)) ?? source.name) : source.name;
+      return { op: "copy", id: this.newId(), from, name, folder, at: this.now() };
+    });
+    await this.record(entries);
+  };
+
+  /** Makes an empty folder in `parent`. Resolves to its path. */
+  createFolder = async (parent: string, input: string): Promise<string> => {
+    const path = joinPath(parent, folderNameOrThrow(input));
+    if (this.catalog.hasFolder(path)) throw new DriveActionError("A folder with that name is already here.");
+    await this.record([{ op: "mkdir", path, at: this.now() }]);
+    return path;
+  };
+
+  /** Renames a folder, keeping everything in it. Resolves to the new path. */
+  renameFolder = async (path: string, input: string): Promise<string> => {
+    const name = folderNameOrThrow(input);
+    const to = joinPath(parentOf(path), name);
+    if (to === path) return path;
+    // Only the case changes: the same folder, so no clash.
+    if (to.toLowerCase() !== path.toLowerCase() && this.catalog.hasFolder(to)) {
+      throw new DriveActionError("A folder with that name is already here.");
+    }
+    await this.record([{ op: "mvdir", path, to, at: this.now() }]);
+    return to;
+  };
+
+  /** Moves a folder, and everything in it, into `parent`. Resolves to the new path. */
+  moveFolder = async (path: string, parent: string): Promise<string> => {
+    const to = joinPath(parent, path.slice(path.lastIndexOf("/") + 1));
+    if (to === path) return path;
+    if (isWithin(parent, path)) throw new DriveActionError("A folder can’t go inside itself.");
+    if (this.catalog.hasFolder(to)) throw new DriveActionError("A folder with that name is already there.");
+    await this.record([{ op: "mvdir", path, to, at: this.now() }]);
+    return to;
+  };
+
+  private item(id: string): DriveItem {
+    const item = this.state.items.find((candidate) => candidate.id === id);
+    if (!item) throw new DriveActionError("That file is no longer in the drive.");
+    return item;
+  }
+
+  /** Appends entries in order and applies each once it is stored. */
+  private async record(entries: CatalogEntry[]): Promise<void> {
+    // Entries appended while the log is read could be mistaken for ones already seen.
+    await this.loading;
+    for (const entry of entries) {
+      const text = encodeEntry(entry);
+      if (text.length > MAX_ENTRY_LENGTH) throw new DriveActionError("That name is too long to store.");
+      let messageId: number;
+      try {
+        messageId = await this.storage.log.append(text);
+      } catch (error) {
+        throw new DriveActionError(describeUploadError(error));
+      }
+      this.catalog.applyOwn(messageId, entry);
+      this.publishCatalog();
+    }
+  }
+
+  private publishCatalog(): void {
+    this.set({ items: this.catalog.items, folders: this.catalog.folders });
+  }
+
   /** Applies at once, including to uploads under way. */
   setSpeed = (choice: SpeedChoice): void => {
     if (choice === "auto") {
@@ -263,7 +399,8 @@ export class DriveController {
       for await (const entry of this.storage.log.readAfter(this.catalog.lastMessageId)) {
         this.catalog.applyLog(entry);
       }
-      this.set({ status: "ready", items: this.catalog.items });
+      this.set({ status: "ready" });
+      this.publishCatalog();
     } catch (error) {
       this.set({ status: "error", error: describeError(error) });
     }
@@ -357,11 +494,11 @@ export class DriveController {
       const text = encodeEntry(entry);
       if (text.length > MAX_ENTRY_LENGTH) throw new UploadError("The file name is too long to store.");
       this.update(task.id, { status: "saving", bytesPerSecond: null });
-      await this.storage.log.append(text);
-      // Applied directly, not by message id: with uploads in parallel, entries
-      // can come back out of order. A later refresh reads them again, harmlessly.
-      this.catalog.apply(entry);
-      this.set({ items: this.catalog.items });
+      const messageId = await this.storage.log.append(text);
+      // With uploads in parallel, entries can be stored out of order, so the
+      // catalog notes each one as its own rather than as the newest read.
+      this.catalog.applyOwn(messageId, entry);
+      this.publishCatalog();
       this.files.delete(task.id);
       this.stored.delete(task.id);
       this.update(task.id, { status: "done" });

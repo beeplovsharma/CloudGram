@@ -1,20 +1,27 @@
 import { Folder } from "lucide-react";
+import type { HTMLAttributes, ReactElement } from "react";
 import type { FolderSummary } from "@/core/drive/types";
 
 interface FolderCardsProps {
   folders: FolderSummary[];
   onOpen: (path: string) => void;
+  /** Wraps each folder's button, for example in a right-click menu. */
+  wrap?: (folder: FolderSummary, node: ReactElement) => ReactElement;
+  /** Extra attributes for each folder's button, such as drag and drop handlers. */
+  itemProps?: (folder: FolderSummary) => HTMLAttributes<HTMLButtonElement> & { "data-drop"?: string };
 }
 
-export function FolderCards({ folders, onOpen }: FolderCardsProps) {
+export function FolderCards({ folders, onOpen, wrap = (_, node) => node, itemProps = () => ({}) }: FolderCardsProps) {
   return (
     <ul className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(200px,1fr))]">
       {folders.map((folder) => (
         <li key={folder.path} className="min-w-0">
+          {wrap(folder,
           <button
             type="button"
+            {...itemProps(folder)}
             onClick={() => onOpen(folder.path)}
-            className="cg-panel cg-card flex h-[70px] w-full items-center gap-3 rounded-[26px] px-4 text-left sm:gap-[15px] sm:px-[21px]"
+            className="cg-panel cg-card cg-glass-hover flex h-[70px] w-full items-center gap-3 rounded-[26px] px-4 text-left sm:gap-[15px] sm:px-[21px] data-[drop]:outline-2 data-[drop]:outline-(--cg-accent) data-[drop]:bg-(--cg-accent-soft)"
           >
             <Folder className="size-[18px] shrink-0 text-(--cg-muted)" strokeWidth={1.8} />
             <span className="min-w-0">
@@ -24,6 +31,7 @@ export function FolderCards({ folders, onOpen }: FolderCardsProps) {
               </span>
             </span>
           </button>
+          )}
         </li>
       ))}
     </ul>
