@@ -198,6 +198,29 @@ button.cg-panel.cg-panel:hover {
     var(--cg-glass-base);
 }
 
+/*
+ * Selected files: an accent wash and outline, drawn in the same shadow layers
+ * as the hover glass so the two blend. Written here, outside Tailwind's
+ * layers, because the glass rules above would otherwise win.
+ */
+.cg .cg-glass-hover.cg-glass-hover[data-selected] {
+  box-shadow:
+    inset 0 1px 0 var(--cg-glass-shine),
+    inset 0 0 0 1.5px var(--cg-accent),
+    inset 0 0 0 100vmax var(--cg-accent-soft),
+    var(--cg-glass-base);
+}
+
+/* Hovering a selected file deepens it a touch rather than losing the selection. */
+.cg .cg-glass-hover.cg-glass-hover[data-selected]:is(:hover, [data-highlighted], [data-state="open"]):not([data-disabled], :disabled) {
+  box-shadow:
+    inset 0 1px 0 var(--cg-glass-shine),
+    inset 0 0 0 1.5px var(--cg-accent),
+    inset 0 0 0 100vmax var(--cg-accent-soft),
+    inset 0 0 0 100vmax var(--cg-glass-tint),
+    var(--cg-glass-base);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cg .cg-glass-hover {
     transition: none;

@@ -16,6 +16,16 @@ export interface FileSaver {
    * need one. Rejects with SaveCancelled when the user closes that dialog.
    */
   create(fileName: string, size: number, type: string): Promise<FileSink>;
+  /**
+   * Asks once for a folder to save several files into, where the platform can.
+   * Call it straight from the user's click. Rejects with SaveCancelled.
+   */
+  chooseFolder?(): Promise<FolderTarget>;
+}
+
+/** A folder the user chose; each file is created in it without asking again. */
+export interface FolderTarget {
+  create(fileName: string, size: number, type: string): Promise<FileSink>;
 }
 
 /** The user chose not to save the file. */

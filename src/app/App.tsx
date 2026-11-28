@@ -49,7 +49,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
   // Closing the tab would stop transfers part way, and paused uploads can't resume after it.
   const uploading =
     state.uploads.some((t) => ["queued", "uploading", "saving", "paused"].includes(t.status)) ||
-    state.downloads.some((t) => t.status === "downloading");
+    state.downloads.some((t) => t.status === "downloading" || t.status === "queued");
   useEffect(() => {
     if (!uploading) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -80,6 +80,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
       uploads={state.uploads}
       downloads={state.downloads}
       onDownload={drive.download}
+      onDownloadMany={drive.downloadMany}
       downloadBlocked={drive.canDownload}
       thumbnail={drive.thumbnail}
       media={media}

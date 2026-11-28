@@ -164,6 +164,8 @@ function statusText(task: UploadTask): string {
 function downloadStatusText(task: DownloadTask): string {
   const progress = `${formatSize(task.receivedBytes)} of ${formatSize(task.size)}`;
   switch (task.status) {
+    case "queued":
+      return `Waiting · ${formatSize(task.size)}`;
     case "downloading": {
       if (task.bytesPerSecond === null) return task.receivedBytes > 0 ? progress : `Starting · ${formatSize(task.size)}`;
       const left = formatTimeLeft(task.size - task.receivedBytes, task.bytesPerSecond);
@@ -302,7 +304,7 @@ export function UploadPanel(props: UploadPanelProps) {
 function Panel({ uploads, downloads = [], transfer, speed, onSpeedChange, ...actions }: UploadPanelProps) {
   const active = uploads.filter(isActive);
   const paused = uploads.filter((t) => t.status === "paused");
-  const receiving = downloads.filter((t) => t.status === "downloading");
+  const receiving = downloads.filter((t) => t.status === "downloading" || t.status === "queued");
   const finished = uploads.length - active.length - paused.length + downloads.length - receiving.length;
   const count = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
   const bulk = [

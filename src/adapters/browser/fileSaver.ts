@@ -6,14 +6,38 @@ import { SaveCancelled, type FileSaver, type FileSink } from "@/core/ports/fileS
  */
 export const MEMORY_SAVE_BYTES = 2 * 1024 * 1024 * 1024;
 
-interface SavePickerWindow {
-  showSaveFilePicker?: (options: { suggestedName?: string }) => Promise<{
-    createWritable(): Promise<{
-      write(data: Uint8Array): Promise<void>;
-      close(): Promise<void>;
-      abort(): Promise<void>;
-    }>;
+interface WritableFileHandle {
+  createWritable(): Promise<{
+    write(data: Uint8Array): Promise<void>;
+    close(): Promise<void>;
+    abort(): Promise<void>;
   }>;
+}
+
+interface SavePickerWindow {
+  showSaveFilePicker?: (options: { suggestedName?: string }) => Promise<WritableFileHandle>;
+  showDirectoryPicker?: (options: { mode: "readwrite" }) => Promise<{
+    getFileHandle(name: string, options: { create: true }): Promise<WritableFileHandle>;
+  }>;
+}
+
+async function streamTo(handle: WritableFileHandle): Promise<FileSink> {
+  const writable = await handle.createWritable();
+  return {
+    write: (chunk) => writable.write(chunk),
+    close: () => writable.close(),
+    abort: () => writable.abort().catch(() => {}),
+  };
+}
+
+/** Runs a picker, turning the user closing it into SaveCancelled. */
+async function picked<T>(pick: () => Promise<T>): Promise<T> {
+  try {
+    return await pick();
+  } catch (error) {
+    if ((error as Error).name === "AbortError") throw new SaveCancelled();
+    throw error;
+  }
 }
 
 /**
@@ -22,25 +46,17 @@ interface SavePickerWindow {
  * gathered in memory and handed to the browser's downloads when complete.
  */
 export function createBrowserFileSaver(target: Window = window): FileSaver {
-  const picker = (target as SavePickerWindow).showSaveFilePicker;
+  const { showSaveFilePicker: picker, showDirectoryPicker: folderPicker } = target as SavePickerWindow;
   if (picker) {
     return {
       maxBytes: null,
-      async create(fileName) {
-        let handle;
-        try {
-          handle = await picker.call(target, { suggestedName: fileName });
-        } catch (error) {
-          if ((error as Error).name === "AbortError") throw new SaveCancelled();
-          throw error;
-        }
-        const writable = await handle.createWritable();
-        return {
-          write: (chunk) => writable.write(chunk),
-          close: () => writable.close(),
-          abort: () => writable.abort().catch(() => {}),
-        };
-      },
+      create: async (fileName) => streamTo(await picked(() => picker.call(target, { suggestedName: fileName }))),
+      ...(folderPicker && {
+        async chooseFolder() {
+          const folder = await picked(() => folderPicker.call(target, { mode: "readwrite" }));
+          return { create: async (fileName) => streamTo(await folder.getFileHandle(fileName, { create: true })) };
+        },
+      }),
     };
   }
   return { maxBytes: MEMORY_SAVE_BYTES, create: async (fileName, _size, type) => memorySink(target.document, fileName, type) };

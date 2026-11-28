@@ -13,7 +13,7 @@
  * other, into a single file, so a file split on upload comes back whole.
  */
 import { AuthError } from "../ports/telegramAuth";
-import { SaveCancelled, type FileSaver, type FileSink } from "../ports/fileSaver";
+import { SaveCancelled, type FileSaver, type FileSink, type FolderTarget } from "../ports/fileSaver";
 import type { ByteSource, LocalFile, StorageChannel, TransferSpeed, TransferStats } from "../ports/storage";
 import { describeError } from "../auth/messages";
 import { AutoSpeed, type SpeedChoice } from "./autoSpeed";
@@ -52,7 +52,7 @@ export interface UploadTask {
   error: string | null;
 }
 
-export type DownloadStatus = "downloading" | "done" | "failed" | "cancelled";
+export type DownloadStatus = "queued" | "downloading" | "done" | "failed" | "cancelled";
 
 export interface DownloadTask {
   id: string;
@@ -358,23 +358,59 @@ export class DriveController {
     const item = this.item(fileId);
     const reason = this.canDownload(item);
     if (reason) throw new DriveActionError(reason);
-    const task: DownloadTask = {
-      id: this.newId(),
-      fileId,
-      name: item.name,
-      size: item.size,
-      receivedBytes: 0,
-      bytesPerSecond: null,
-      status: "downloading",
-      error: null,
-    };
+    const task = this.newDownloadTask(item, "downloading");
     this.set({ downloads: [...this.state.downloads, task] });
     void this.downloadOne(task.id, item);
   };
 
-  /** Stops a download and discards what was written. */
+  /**
+   * Saves several files. Where the platform can, it asks once for a folder and
+   * saves them all into it, one after another. Call it straight from the
+   * user's click. Rejects with a DriveActionError if none can be downloaded.
+   */
+  downloadMany = async (fileIds: string[]): Promise<void> => {
+    const items = fileIds.map((id) => this.item(id));
+    const ready = items.filter((item) => this.canDownload(item) === null);
+    if (ready.length === 0) throw new DriveActionError(this.canDownload(items[0]) ?? "Nothing to download.");
+    if (ready.length === 1) return this.download(ready[0].id);
+    let folder: FolderTarget | null = null;
+    if (this.saver?.chooseFolder) {
+      try {
+        folder = await this.saver.chooseFolder();
+      } catch (error) {
+        if (error instanceof SaveCancelled) return;
+        throw new DriveActionError(describeTransferError(error));
+      }
+    }
+    const names = new UniqueNames();
+    const queued = ready.map((item) => ({ item, name: names.take(item.name), task: this.newDownloadTask(item, "queued") }));
+    this.set({ downloads: [...this.state.downloads, ...queued.map((q) => q.task)] });
+    for (const { item, name, task } of queued) {
+      // Cancelled while it waited.
+      if (this.downloadTask(task.id)?.status !== "queued") continue;
+      this.updateDownload(task.id, { status: "downloading" });
+      const target = folder;
+      await this.downloadOne(task.id, item, target ? () => target.create(name, item.size, item.type ?? "") : undefined);
+    }
+  };
+
+  private newDownloadTask(item: DriveItem, status: DownloadStatus): DownloadTask {
+    return {
+      id: this.newId(),
+      fileId: item.id,
+      name: item.name,
+      size: item.size,
+      receivedBytes: 0,
+      bytesPerSecond: null,
+      status,
+      error: null,
+    };
+  }
+
+  /** Stops a download, or a queued one, and discards what was written. */
   cancelDownload = (id: string): void => {
-    if (this.downloadTask(id)?.status !== "downloading") return;
+    const status = this.downloadTask(id)?.status;
+    if (status !== "downloading" && status !== "queued") return;
     this.updateDownload(id, { status: "cancelled", bytesPerSecond: null });
     this.downloadAborts.get(id)?.abort();
   };
@@ -389,13 +425,14 @@ export class DriveController {
     void this.downloadOne(id, item);
   };
 
-  private async downloadOne(id: string, item: DriveItem): Promise<void> {
+  /** Writes `item` to a new file: from `create`, or else the saver's own. */
+  private async downloadOne(id: string, item: DriveItem, create?: () => Promise<FileSink>): Promise<void> {
     const abort = new AbortController();
     this.downloadAborts.set(id, abort);
     let sink: FileSink | null = null;
     try {
       // First, while the click that started it still counts.
-      sink = await this.saver!.create(item.name, item.size, item.type ?? "");
+      sink = await (create ? create() : this.saver!.create(item.name, item.size, item.type ?? ""));
       const meter = new SpeedMeter();
       let received = 0;
       meter.add(this.now(), 0);
@@ -602,7 +639,10 @@ export class DriveController {
       }
       return !done;
     });
-    this.set({ uploads: kept, downloads: this.state.downloads.filter((task) => task.status === "downloading") });
+    this.set({
+      uploads: kept,
+      downloads: this.state.downloads.filter((task) => task.status === "downloading" || task.status === "queued"),
+    });
   };
 
   private async readLog(): Promise<void> {
@@ -757,4 +797,18 @@ export class DriveController {
 }
 
 class UploadError extends Error {}
+
+/** "a.txt", then "a (1).txt", "a (2).txt": files saved to one folder can't share a name. */
+class UniqueNames {
+  private readonly taken = new Set<string>();
+
+  take(name: string): string {
+    const dot = name.lastIndexOf(".");
+    const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+    let candidate = name;
+    for (let n = 1; this.taken.has(candidate.toLowerCase()); n++) candidate = `${stem} (${n})${extension}`;
+    this.taken.add(candidate.toLowerCase());
+    return candidate;
+  }
+}
 class DownloadError extends Error {}

@@ -803,3 +803,60 @@ describe("trash, archive and delete", () => {
     expect([...storage.messages.values()].filter((m) => m.name)).toEqual([]);
   });
 });
+
+describe("downloading several files", () => {
+  function folderSaver() {
+    const saved: { name: string; bytes: number; closed: boolean }[] = [];
+    let picks = 0;
+    const saver: FileSaver = {
+      maxBytes: null,
+      create: async () => {
+        throw new Error("should save into the folder");
+      },
+      async chooseFolder() {
+        picks++;
+        return {
+          async create(name) {
+            const file = { name, bytes: 0, closed: false };
+            saved.push(file);
+            return {
+              write: async (chunk) => void (file.bytes += chunk.length),
+              close: async () => void (file.closed = true),
+              abort: async () => {},
+            };
+          },
+        };
+      },
+    };
+    return { saver, saved, picks: () => picks };
+  }
+
+  it("asks for a folder once and saves each file into it, renaming clashes", async () => {
+    const storage = createMemoryStorage();
+    const { saver, saved, picks } = folderSaver();
+    let ids = 0;
+    const drive = new DriveController(storage, { newId: () => `id-${++ids}`, now: () => 1000, saver });
+    await drive.load();
+    drive.upload([localFile("a.txt", 5), localFile("b.txt", 7)], "/");
+    await settled(drive);
+    await drive.copy([drive.getState().items[0].id], "/Other");
+    const all = drive.getState().items.map((item) => item.id);
+
+    await drive.downloadMany(all);
+    expect(picks()).toBe(1);
+    expect(saved.map((f) => f.name).sort()).toEqual(["a (1).txt", "a.txt", "b.txt"]);
+    expect(saved.every((f) => f.closed)).toBe(true);
+    expect(drive.getState().downloads.map((t) => t.status)).toEqual(["done", "done", "done"]);
+  });
+
+  it("does nothing when the folder dialog is closed", async () => {
+    const storage = createMemoryStorage();
+    const saver: FileSaver = { maxBytes: null, create: async () => { throw new Error(); }, chooseFolder: async () => { throw new SaveCancelled(); } };
+    const drive = new DriveController(storage, { saver });
+    await drive.load();
+    drive.upload([localFile("a.txt", 5), localFile("b.txt", 7)], "/");
+    await settled(drive);
+    await drive.downloadMany(drive.getState().items.map((item) => item.id));
+    expect(drive.getState().downloads).toEqual([]);
+  });
+});

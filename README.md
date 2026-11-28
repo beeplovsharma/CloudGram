@@ -62,6 +62,15 @@ account sees the same drive.
   Trashing, restoring and archiving can be undone from the notice that
   follows; deleting forever asks first. Folders can't be trashed or archived
   yet.
+- **Selecting:** click a file to select it (media also opens), ⌘/Ctrl+click
+  to add or remove one, Shift+click for a range, or drag on empty space to
+  draw a box (it scrolls the list near the edges; hold ⌘, Ctrl or Shift to add
+  to the selection). ⌘A/Ctrl+A selects everything in view, Delete trashes the
+  selection, Esc clears it. The header turns into a bar of actions for the
+  selection, the same ones its right-click menu offers. Dragging a selected
+  file moves the whole selection. Downloading several files asks once for a
+  folder (Chrome, Edge) and saves them into it one after another, renaming
+  clashes to `name (1).ext`; other browsers download each file.
 - **Drag and drop:** drag a file or folder onto a folder card or a breadcrumb
   to move it there. Files dragged in from the computer upload into the folder
   they're dropped on, or into the open folder when dropped elsewhere.
@@ -148,8 +157,7 @@ adapter.
 1. Resuming downloads, and downloading a whole folder.
 2. Catalog snapshots, so startup doesn't replay the whole log. Today it pages
    through the channel's full history, file messages included.
-3. More catalog operations: star, trashing or archiving whole folders,
-   selecting several files at once.
+3. More catalog operations: star, trashing or archiving whole folders.
 4. Picking up changes from other devices without a reload.
 
 ## Reference

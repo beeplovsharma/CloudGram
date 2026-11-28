@@ -11,22 +11,49 @@ interface FileListProps {
   itemProps?: (file: DriveItem) => HTMLAttributes<HTMLElement>;
   /** A file's preview as JPEG bytes, or null when it has none. */
   thumbnail?: (file: DriveItem) => Promise<Uint8Array | null>;
-  /** Called when a file is clicked, or chosen with Enter. */
+  /** Called when a file is clicked, with the modifier keys held. */
+  onPick?: (file: DriveItem, keys: PickKeys) => void;
+  /** Called on double-click, or Enter. */
   onOpen?: (file: DriveItem) => void;
+  /** Ids of the selected files. */
+  selected?: ReadonlySet<string>;
 }
 
-/** Click and keyboard handling for a file that opens. */
-function openable(file: DriveItem, onOpen: FileListProps["onOpen"]): HTMLAttributes<HTMLElement> {
-  if (!onOpen) return {};
+export interface PickKeys {
+  /** ⌘ on a Mac, Ctrl elsewhere: add or remove one file. */
+  toggle: boolean;
+  /** Shift: select a range. */
+  range: boolean;
+}
+
+const nothingSelected: ReadonlySet<string> = new Set();
+
+/** Click, double-click and keyboard handling, and the selected state, for a file. */
+function interactive(
+  file: DriveItem,
+  { onPick, onOpen, selected = nothingSelected }: FileListProps
+): HTMLAttributes<HTMLElement> & { "data-file-id": string; "data-selected"?: "" } {
+  const isSelected = selected.has(file.id);
   return {
-    tabIndex: 0,
-    onClick: () => onOpen(file),
+    "data-file-id": file.id,
+    "data-selected": isSelected ? "" : undefined,
+    "aria-selected": onPick ? isSelected : undefined,
+    tabIndex: onPick || onOpen ? 0 : undefined,
+    onClick: onPick
+      ? (event) => onPick(file, { toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
+      : undefined,
+    onDoubleClick: onOpen ? () => onOpen(file) : undefined,
     onKeyDown: (event) => {
-      if (event.key === "Enter") onOpen(file);
+      if (event.key === "Enter") onOpen?.(file);
+      if (event.key === " " && onPick) {
+        event.preventDefault();
+        onPick(file, { toggle: true, range: event.shiftKey });
+      }
     },
-    style: { cursor: "pointer" },
+    style: onPick || onOpen ? { cursor: "default" } : undefined,
   };
 }
+
 
 /** One object URL per preview, kept for the session: the bytes never change. */
 const previewUrls = new WeakMap<Uint8Array, string>();
@@ -99,9 +126,15 @@ function Badge({ name }: { name: string }) {
   );
 }
 
-export function FileTable({ files, now, wrap = asIs, itemProps = none, thumbnail, onOpen }: FileListProps) {
+export function FileTable(props: FileListProps) {
+  const { files, now, wrap = asIs, itemProps = none, thumbnail } = props;
   return (
-    <div role="table" aria-label="Files" className="cg-panel rounded-[32px] pb-2">
+    <div
+      role={props.onPick ? "grid" : "table"}
+      aria-label="Files"
+      aria-multiselectable={props.onPick ? true : undefined}
+      className="cg-panel rounded-[32px] pb-2"
+    >
       <div
         role="row"
         className={`${COLUMNS} h-[43px] px-[25px] pt-[13px] text-xs font-semibold text-(--cg-muted)`}
@@ -115,9 +148,9 @@ export function FileTable({ files, now, wrap = asIs, itemProps = none, thumbnail
         <div
           key={file.id}
           {...itemProps(file)}
-          {...openable(file, onOpen)}
+          {...interactive(file, props)}
           role="row"
-          className={`cg-row cg-glass-hover ${COLUMNS} mx-2 h-14 rounded-2xl pr-[17px] pl-[10px]`}
+          className={`cg-row cg-glass-hover ${COLUMNS} mx-2 h-14 rounded-2xl pr-[17px] pl-[10px] select-none`}
         >
           <span role="cell" className="flex min-w-0 items-center gap-3 pr-3">
             <Preview file={file} load={thumbnail} className="h-9 w-11 rounded-xl" />
@@ -134,14 +167,17 @@ export function FileTable({ files, now, wrap = asIs, itemProps = none, thumbnail
   );
 }
 
-export function FileGrid({ files, now, wrap = asIs, itemProps = none, thumbnail, onOpen }: FileListProps) {
+export function FileGrid(props: FileListProps) {
+  const { files, now, wrap = asIs, itemProps = none, thumbnail } = props;
   return (
     <ul
       aria-label="Files"
+      role={props.onPick ? "listbox" : undefined}
+      aria-multiselectable={props.onPick ? true : undefined}
       className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(180px,1fr))]"
     >
       {files.map((file) => wrap(file,
-        <li key={file.id} {...itemProps(file)} {...openable(file, onOpen)} className="cg-panel cg-tile cg-glass-hover min-w-0 rounded-[26px] p-3">
+        <li key={file.id} {...itemProps(file)} {...interactive(file, props)} role={props.onPick ? "option" : undefined} className={`cg-panel cg-tile cg-glass-hover min-w-0 rounded-[26px] p-3 select-none`}>
           <Preview file={file} load={thumbnail} className="h-24 w-full rounded-[18px] bg-(--cg-field)" />
           <p className="mt-2.5 truncate px-1.5 text-sm font-semibold" title={file.name}>
             {file.name}
