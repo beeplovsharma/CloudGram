@@ -391,6 +391,31 @@ export function createTeleprotoStorage(
       return messageId;
     },
 
+    async *downloadPart(messageId, signal) {
+      const client = await connected();
+      const { id, accessHash } = await storageChannel();
+      const input = new Api.InputChannel({ channelId: id, accessHash: accessHash ?? helpers.returnBigInt(0) });
+      // Fetched afresh each time: the file reference inside it expires.
+      const result = await call(
+        () => client.invoke(new Api.channels.GetMessages({ channel: input, id: [new Api.InputMessageID({ id: messageId })] })),
+        { repeatable: true, signal }
+      );
+      const message = "messages" in result ? result.messages.find((m) => m.id === messageId) : undefined;
+      if (!(message instanceof Api.Message) || !(message.media instanceof Api.MessageMediaDocument)) {
+        throw new AuthError("unknown", undefined, `message ${messageId} holds no file`);
+      }
+      // The library spreads chunks over its download connections, follows the
+      // file to its data center and hands them back in order.
+      try {
+        for await (const chunk of client.iterDownload(message.media, { requestSize: UPLOAD_PART_BYTES, signal })) {
+          yield new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+        }
+      } catch (error) {
+        throw signal?.aborted ? signal.reason : toAuthError(error);
+      }
+      signal?.throwIfAborted();
+    },
+
     async deleteMessages(messageIds) {
       if (messageIds.length === 0) return;
       const client = await connected();

@@ -8,8 +8,12 @@
  *
  * Paused and failed uploads keep the parts they sent, and pick up from there.
  * Cancelling, or clearing a failed upload from the list, deletes them.
+ *
+ * A download reads the file's parts in order and writes them, one after the
+ * other, into a single file, so a file split on upload comes back whole.
  */
 import { AuthError } from "../ports/telegramAuth";
+import { SaveCancelled, type FileSaver, type FileSink } from "../ports/fileSaver";
 import type { ByteSource, LocalFile, StorageChannel, TransferSpeed, TransferStats } from "../ports/storage";
 import { describeError } from "../auth/messages";
 import { AutoSpeed, type SpeedChoice } from "./autoSpeed";
@@ -45,6 +49,21 @@ export interface UploadTask {
   error: string | null;
 }
 
+export type DownloadStatus = "downloading" | "done" | "failed" | "cancelled";
+
+export interface DownloadTask {
+  id: string;
+  /** The drive file being saved. */
+  fileId: string;
+  name: string;
+  size: number;
+  receivedBytes: number;
+  /** Recent speed, or null until there is enough to tell. */
+  bytesPerSecond: number | null;
+  status: DownloadStatus;
+  error: string | null;
+}
+
 export interface DriveState {
   status: "loading" | "ready" | "error";
   error: string | null;
@@ -52,6 +71,7 @@ export interface DriveState {
   /** Folders made explicitly, so empty ones show. Others are implied by files. */
   folders: string[];
   uploads: UploadTask[];
+  downloads: DownloadTask[];
   /** What the transfers are doing, while any upload runs. */
   transfer: TransferStats | null;
   /** The chosen speed setting, and the level in use: Auto picks it. */
@@ -66,6 +86,8 @@ export interface DriveOptions {
   /** Files present without catalog entries, such as demo samples. */
   seed?: DriveItem[];
   seedFolders?: string[];
+  /** Where downloads are written. Leave out and downloads are unavailable. */
+  saver?: FileSaver;
 }
 
 /** A change the user asked for could not be saved. The message is for them. */
@@ -105,6 +127,7 @@ const INITIAL: DriveState = {
   items: [],
   folders: [],
   uploads: [],
+  downloads: [],
   transfer: null,
   speed: { choice: "auto", active: "standard" },
 };
@@ -128,7 +151,7 @@ export function partName(name: string, index: number, count: number): string {
   return count === 1 ? name : `${name}.${String(index + 1).padStart(3, "0")}`;
 }
 
-function describeUploadError(error: unknown): string {
+function describeTransferError(error: unknown): string {
   if (error instanceof AuthError && error.code === "network") {
     return "Lost the connection to Telegram.";
   }
@@ -174,6 +197,7 @@ export class DriveController {
   private readonly catalog = new Catalog();
   private readonly files = new Map<string, LocalFile>();
   private readonly aborts = new Map<string, AbortController>();
+  private readonly downloadAborts = new Map<string, AbortController>();
   /** Parts already stored for unfinished uploads, kept to resume from. */
   private readonly stored = new Map<string, StoredPart[]>();
   private loading: Promise<void> | null = null;
@@ -184,6 +208,7 @@ export class DriveController {
   private readonly parallel: number;
   private readonly newId: () => string;
   private readonly now: () => number;
+  private readonly saver: FileSaver | null;
 
   constructor(
     private readonly storage: StorageChannel,
@@ -192,6 +217,7 @@ export class DriveController {
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.now = options.now ?? Date.now;
     this.parallel = Math.max(1, options.parallelUploads ?? PARALLEL_UPLOADS);
+    this.saver = options.saver ?? null;
     if (options.seed || options.seedFolders) {
       this.catalog.seed(options.seed ?? [], options.seedFolders);
       this.state = { ...this.state, items: this.catalog.items, folders: this.catalog.folders };
@@ -266,6 +292,105 @@ export class DriveController {
     this.update(id, { status: "queued", sentBytes: sizeOf(this.stored.get(id) ?? []), error: null });
     void this.pump();
   };
+
+  /** Whether `item` can be saved here, or why not: for disabling the menu option. */
+  canDownload = (item: DriveItem): string | null => {
+    if (!this.saver) return "Downloads aren’t available here.";
+    if (!item.parts?.length) return "This sample file has no contents.";
+    const max = this.saver.maxBytes;
+    if (max !== null && item.size > max) return "Too large for this browser. Use Chrome or Edge to download it.";
+    return null;
+  };
+
+  /**
+   * Saves a file to the device. Call it straight from the user's click: the
+   * browser may first ask where to save. Rejects with a DriveActionError when
+   * the file can't be downloaded at all; failures later show on the task.
+   */
+  download = (fileId: string): void => {
+    const item = this.item(fileId);
+    const reason = this.canDownload(item);
+    if (reason) throw new DriveActionError(reason);
+    const task: DownloadTask = {
+      id: this.newId(),
+      fileId,
+      name: item.name,
+      size: item.size,
+      receivedBytes: 0,
+      bytesPerSecond: null,
+      status: "downloading",
+      error: null,
+    };
+    this.set({ downloads: [...this.state.downloads, task] });
+    void this.downloadOne(task.id, item);
+  };
+
+  /** Stops a download and discards what was written. */
+  cancelDownload = (id: string): void => {
+    if (this.downloadTask(id)?.status !== "downloading") return;
+    this.updateDownload(id, { status: "cancelled", bytesPerSecond: null });
+    this.downloadAborts.get(id)?.abort();
+  };
+
+  /** Starts a failed or cancelled download again, from the start. Call it from a click. */
+  retryDownload = (id: string): void => {
+    const task = this.downloadTask(id);
+    if (!task || (task.status !== "failed" && task.status !== "cancelled")) return;
+    const item = this.state.items.find((candidate) => candidate.id === task.fileId);
+    if (!item) return this.updateDownload(id, { status: "failed", error: "That file is no longer in the drive." });
+    this.updateDownload(id, { status: "downloading", name: item.name, receivedBytes: 0, bytesPerSecond: null, error: null });
+    void this.downloadOne(id, item);
+  };
+
+  private async downloadOne(id: string, item: DriveItem): Promise<void> {
+    const abort = new AbortController();
+    this.downloadAborts.set(id, abort);
+    let sink: FileSink | null = null;
+    try {
+      // First, while the click that started it still counts.
+      sink = await this.saver!.create(item.name, item.size, item.type ?? "");
+      const meter = new SpeedMeter();
+      let received = 0;
+      meter.add(this.now(), 0);
+      for (const part of item.parts!) {
+        let partBytes = 0;
+        for await (const chunk of this.storage.files.downloadPart(part.messageId, abort.signal)) {
+          abort.signal.throwIfAborted();
+          await sink.write(chunk);
+          partBytes += chunk.length;
+          received += chunk.length;
+          meter.add(this.now(), received);
+          this.updateDownload(id, { receivedBytes: received, bytesPerSecond: meter.bytesPerSecond });
+        }
+        if (partBytes !== part.size) throw new DownloadError("Telegram returned an incomplete file. Try again.");
+      }
+      abort.signal.throwIfAborted();
+      await sink.close();
+      this.updateDownload(id, { status: "done", bytesPerSecond: null });
+    } catch (error) {
+      await sink?.abort();
+      if (error instanceof SaveCancelled) {
+        // The user closed the save dialog: nothing to show.
+        this.set({ downloads: this.state.downloads.filter((task) => task.id !== id) });
+      } else if (!abort.signal.aborted) {
+        this.updateDownload(id, {
+          status: "failed",
+          bytesPerSecond: null,
+          error: error instanceof DownloadError ? error.message : describeTransferError(error),
+        });
+      }
+    } finally {
+      this.downloadAborts.delete(id);
+    }
+  }
+
+  private downloadTask(id: string): DownloadTask | undefined {
+    return this.state.downloads.find((task) => task.id === id);
+  }
+
+  private updateDownload(id: string, patch: Partial<DownloadTask>): void {
+    this.set({ downloads: this.state.downloads.map((task) => (task.id === id ? { ...task, ...patch } : task)) });
+  }
 
   /** Gives a file a new name. Rejects with a DriveActionError. */
   rename = async (id: string, input: string): Promise<void> => {
@@ -346,7 +471,7 @@ export class DriveController {
       try {
         messageId = await this.storage.log.append(text);
       } catch (error) {
-        throw new DriveActionError(describeUploadError(error));
+        throw new DriveActionError(describeTransferError(error));
       }
       this.catalog.applyOwn(messageId, entry);
       this.publishCatalog();
@@ -375,12 +500,13 @@ export class DriveController {
     this.refreshTransfer();
   }
 
-  /** Cancels every upload, for example when the user signs out. */
+  /** Cancels every upload and download, for example when the user signs out. */
   cancelAll = (): void => {
     for (const task of this.state.uploads) this.cancel(task.id);
+    for (const task of this.state.downloads) this.cancelDownload(task.id);
   };
 
-  /** Removes finished uploads from the list, deleting what failed ones sent. */
+  /** Removes finished transfers from the list, deleting what failed uploads sent. */
   clearFinished = (): void => {
     const kept = this.state.uploads.filter((task) => {
       const done = isTerminal(task.status);
@@ -390,7 +516,7 @@ export class DriveController {
       }
       return !done;
     });
-    this.set({ uploads: kept });
+    this.set({ uploads: kept, downloads: this.state.downloads.filter((task) => task.status === "downloading") });
   };
 
   private async readLog(): Promise<void> {
@@ -510,7 +636,7 @@ export class DriveController {
         this.update(task.id, {
           status: "failed",
           bytesPerSecond: null,
-          error: error instanceof UploadError ? error.message : describeUploadError(error),
+          error: error instanceof UploadError ? error.message : describeTransferError(error),
         });
       }
       // Otherwise it was paused, and may already have been resumed.
@@ -542,3 +668,4 @@ export class DriveController {
 }
 
 class UploadError extends Error {}
+class DownloadError extends Error {}

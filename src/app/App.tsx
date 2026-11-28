@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { createBrowserFileSaver } from "@/adapters/browser/fileSaver";
 import { fromBrowserFile } from "@/adapters/browser/localFile";
 import { buildSampleDrive } from "@/adapters/sample/sampleDrive";
 import { DEMO_NOTICES } from "@/adapters/telegram/demoAuth";
@@ -18,15 +19,21 @@ function Drive({ preferences }: { preferences: Preferences }) {
   );
   // One controller per sign-in: the Drive unmounts when the user logs out.
   // Demo samples are seeded in, so renaming or moving them works too.
-  const drive = useMemo(() => new DriveController(authController.openStorage(), { seed: sample.items, seedFolders: sample.folderPaths }), [sample]);
+  const drive = useMemo(() => new DriveController(authController.openStorage(), {
+        seed: sample.items,
+        seedFolders: sample.folderPaths,
+        saver: createBrowserFileSaver(),
+      }), [sample]);
   const state = useSyncExternalStore(drive.subscribe, drive.getState);
   useEffect(() => {
     void drive.load();
     return drive.cancelAll;
   }, [drive]);
   useEffect(() => drive.setSpeed(preferences.uploadSpeed), [drive, preferences.uploadSpeed]);
-  // Closing the tab would stop uploads part way, and paused ones can't resume after it.
-  const uploading = state.uploads.some((t) => ["queued", "uploading", "saving", "paused"].includes(t.status));
+  // Closing the tab would stop transfers part way, and paused uploads can't resume after it.
+  const uploading =
+    state.uploads.some((t) => ["queued", "uploading", "saving", "paused"].includes(t.status)) ||
+    state.downloads.some((t) => t.status === "downloading");
   useEffect(() => {
     if (!uploading) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -55,6 +62,9 @@ function Drive({ preferences }: { preferences: Preferences }) {
       }}
       onUpload={(files, folder) => drive.upload(files.map(fromBrowserFile), folder)}
       uploads={state.uploads}
+      downloads={state.downloads}
+      onDownload={drive.download}
+      downloadBlocked={drive.canDownload}
       transfer={state.transfer}
       uploadSpeed={state.speed}
       onUploadSpeedChange={preferences.setUploadSpeed}
@@ -66,6 +76,8 @@ function Drive({ preferences }: { preferences: Preferences }) {
         onPauseAll: drive.pauseAll,
         onResumeAll: drive.resumeAll,
         onClearFinished: drive.clearFinished,
+        onCancelDownload: drive.cancelDownload,
+        onRetryDownload: drive.retryDownload,
       }}
       loadState={loadState}
       fileActions={{

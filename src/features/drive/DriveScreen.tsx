@@ -15,7 +15,7 @@ import {
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
 import { isWithin } from "@/core/drive/catalog";
-import { parentOf, type UploadTask } from "@/core/drive/controller";
+import { parentOf, type DownloadTask, type UploadTask } from "@/core/drive/controller";
 import type { SpeedChoice } from "@/core/drive/autoSpeed";
 import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
 import type {
@@ -55,6 +55,14 @@ export interface DriveScreenProps {
   /** Stores picked or dropped files in `folder`. Leave out to disable uploads. */
   onUpload?: (files: File[], folder: string) => void;
   uploads?: UploadTask[];
+  downloads?: DownloadTask[];
+  /**
+   * Saves a file to the device; called straight from the click. Throws with a
+   * message for the user when it can't start.
+   */
+  onDownload?: (id: string) => void;
+  /** Why a file can't be downloaded, or null when it can. */
+  downloadBlocked?: (item: DriveItem) => string | null;
   transfer?: TransferStats | null;
   uploadSpeed?: { choice: SpeedChoice; active: TransferSpeed };
   onUploadSpeedChange?: (choice: SpeedChoice) => void;
@@ -102,6 +110,7 @@ const VIEWS = [
 export function DriveScreen(props: DriveScreenProps) {
   const { items, folderPaths, pinned, storage, newMenu: menu = {} } = props;
   const { onUpload, uploads = [], uploadActions, loadState } = props;
+  const { downloads = [], onDownload, downloadBlocked } = props;
   const { fileActions, onRefresh } = props;
   const { transfer = null, uploadSpeed = { choice: "auto", active: "standard" }, onUploadSpeedChange } = props;
   const { theme, onThemeChange, view, onViewChange, onLogout } = props;
@@ -190,7 +199,22 @@ export function DriveScreen(props: DriveScreenProps) {
     });
 
   const fileMenu = (file: DriveItem): (MenuEntry | null)[] => {
-    const download: MenuEntry = { label: "Download", icon: <Download className="size-4" />, hint: "Soon", disabled: true };
+    const blocked = onDownload ? (downloadBlocked?.(file) ?? null) : "Downloads aren’t available here.";
+    const download: MenuEntry = {
+      label: "Download",
+      icon: <Download className="size-4" />,
+      disabled: blocked !== null,
+      hint: blocked && file.parts?.length ? "Too large" : undefined,
+      onSelect: onDownload
+        ? () => {
+            try {
+              onDownload(file.id);
+            } catch (error) {
+              setNotice({ text: error instanceof Error ? error.message : "Couldn’t start the download.", error: true });
+            }
+          }
+        : undefined,
+    };
     if (file.trashed || !fileActions) return [download];
     return [
       download,
@@ -597,6 +621,7 @@ export function DriveScreen(props: DriveScreenProps) {
       {uploadActions && (
         <UploadPanel
           uploads={uploads}
+          downloads={downloads}
           transfer={transfer}
           speed={uploadSpeed}
           onSpeedChange={onUploadSpeedChange}

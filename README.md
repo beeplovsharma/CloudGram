@@ -2,7 +2,7 @@
 
 A personal cloud drive that stores files in your own Telegram channel. Web app first.
 
-**Status:** sign-in, listing and uploading are built. Downloading is not.
+**Status:** sign-in, listing, uploading and downloading are built.
 
 ## Run
 
@@ -44,7 +44,7 @@ account sees the same drive.
 - **Rename, move, copy:** each is one more catalog entry (`rename`, `move`,
   `copy`). A copy points at the same Telegram messages as its original, so it
   is instant and takes no extra space. Right-click a file, a folder, or empty
-  space for these actions and for uploading. Download is listed but not built.
+  space for these actions, for uploading and for downloading.
 - **Folders:** `mkdir` makes one, so empty folders persist. `mvdir` renames or
   moves a folder with everything in it, in one entry however many files it
   holds. Not every entry is safe to apply twice (replaying a folder rename
@@ -70,8 +70,7 @@ account sees the same drive.
   resumes the same way when retried. Cancelling, or clearing a failed upload
   from the list, deletes what it stored. Paused uploads are lost when the tab
   closes.
-- Each upload shows its speed (averaged over the last 5 s) and time left; the
-  panel header shows the total.
+- Each upload shows its speed (averaged over the last 5 s) and time left.
 - **Speed:** three files upload at once and share one limit on chunks in
   flight, so parallel files fill idle gaps rather than overloading the
   connections. The limit has three levels:
@@ -92,6 +91,17 @@ account sees the same drive.
 - Pausing one upload starts the next queued one. Short Telegram rate limits (up to 60 s) are
   waited out; longer ones fail the upload, and it can be retried. Closing the
   tab mid-upload asks for confirmation.
+- **Downloads:** right-click a file and choose Download. The parts are read
+  in order and written into one file, so a file split on upload comes back
+  whole. Each part's message is fetched afresh first (the file reference in
+  it expires), then streamed with the library's `iterDownload`, which uses
+  its download connections and follows the file to its data center.
+  In Chrome and Edge, the file streams straight to the place the user picks
+  (`showSaveFilePicker`), so size doesn't matter. Other browsers gather the
+  file in memory and then save it, so they're capped at 2 GB
+  (`src/adapters/browser/fileSaver.ts`). Downloads show in the transfers
+  panel with speed and time left. They can be cancelled, and a failed one
+  restarts from the beginning when retried.
 - Demo mode keeps uploads in memory until the page reloads.
 
 ## Layout
@@ -107,7 +117,7 @@ adapter.
 
 ## Next
 
-1. Downloads, joining split parts back together (`FileSaver` port exists).
+1. Resuming downloads, and downloading a whole folder.
 2. Catalog snapshots, so startup doesn't replay the whole log. Today it pages
    through the channel's full history, file messages included.
 3. More catalog operations: trash, star, selecting several files at once. Trash

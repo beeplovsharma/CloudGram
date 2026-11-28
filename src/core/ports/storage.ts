@@ -54,6 +54,11 @@ export interface FileStore {
   /** Applies at once, including to uploads under way. */
   setSpeed?(speed: TransferSpeed): void;
   stats?(): TransferStats;
+  /**
+   * Reads one stored part from the start, chunk by chunk and in order. Stops
+   * with the signal's reason when it is aborted.
+   */
+  downloadPart(messageId: number, signal?: AbortSignal): AsyncIterable<Uint8Array>;
   /** Removes messages, such as the parts of an upload that was cancelled. */
   deleteMessages(messageIds: number[]): Promise<void>;
 }

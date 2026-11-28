@@ -1,4 +1,5 @@
-import { Check, ChevronDown, Pause, Play, RotateCw, X } from "lucide-react";
+import { Check, ChevronDown, Download, Pause, Play, RotateCw, X } from "lucide-react";
+import type { ReactNode } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
@@ -6,7 +7,7 @@ import { FOLLOW, GLIDE, POP } from "../motion";
 import { useGlide } from "../useGlide";
 import { MENU_GLIDE, MENU_OPTIONS } from "./menus";
 import { SLOW_CHUNK_MS, type SpeedChoice } from "@/core/drive/autoSpeed";
-import type { UploadTask } from "@/core/drive/controller";
+import type { DownloadTask, UploadTask } from "@/core/drive/controller";
 import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
 import { formatSize, formatSpeed, formatTimeLeft } from "@/core/drive/view";
 
@@ -18,10 +19,13 @@ export interface UploadActions {
   onPauseAll: () => void;
   onResumeAll: () => void;
   onClearFinished: () => void;
+  onCancelDownload?: (id: string) => void;
+  onRetryDownload?: (id: string) => void;
 }
 
 interface UploadPanelProps extends UploadActions {
   uploads: UploadTask[];
+  downloads?: DownloadTask[];
   transfer: TransferStats | null;
   speed: { choice: SpeedChoice; active: TransferSpeed };
   onSpeedChange?: (choice: SpeedChoice) => void;
@@ -39,12 +43,25 @@ const CHOICES: { id: SpeedChoice; label: string; hint: string }[] = [
 const MENU_ITEM =
   "relative flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50";
 
-/** "8/16 chunks · 8 connections · 0.9 s each", with a note when Telegram throttles. */
-function transferSummary(transfer: TransferStats): { line: string; throttled: boolean } {
-  const parts = [`${transfer.chunksInFlight}/${transfer.chunkLimit} chunks`];
-  if (transfer.connections !== null) parts.push(`${transfer.connections} connections`);
-  if (transfer.chunkMs !== null) parts.push(`${(transfer.chunkMs / 1000).toFixed(1)} s each`);
-  return { line: parts.join(" · "), throttled: transfer.chunkMs !== null && transfer.chunkMs > SLOW_CHUNK_MS };
+/**
+ * "8/16 · 8 conn · 0.9s", with the long form as a tooltip, and whether
+ * Telegram is throttling.
+ */
+function transferSummary(transfer: TransferStats): { line: string; detail: string; throttled: boolean } {
+  const short = [`${transfer.chunksInFlight}/${transfer.chunkLimit}`];
+  const long = [`${transfer.chunksInFlight} of ${transfer.chunkLimit} chunks in flight`];
+  if (transfer.connections !== null) {
+    short.push(`${transfer.connections} conn`);
+    long.push(`${transfer.connections} connections`);
+  }
+  if (transfer.chunkMs !== null) {
+    const seconds = (transfer.chunkMs / 1000).toFixed(1);
+    short.push(`${seconds}s`);
+    long.push(`${seconds} s per chunk`);
+  }
+  const throttled = transfer.chunkMs !== null && transfer.chunkMs > SLOW_CHUNK_MS;
+  if (throttled) long.push("Telegram is limiting speed; a higher setting won’t help");
+  return { line: short.join(" · "), detail: long.join(" · "), throttled };
 }
 
 /** The speed setting, plus what the transfers are doing, tucked in one small menu. */
@@ -90,10 +107,17 @@ function SpeedMenu(props: {
           ))}
         </DropdownMenu.RadioGroup>
         {summary && (
-          <DropdownMenu.Label className="px-3 pt-2 pb-1 text-[11px] leading-4 text-(--cg-faint) tabular-nums">
+          <DropdownMenu.Label
+            title={summary.detail}
+            aria-label={summary.detail}
+            className="flex items-center gap-1.5 px-3 pt-2 pb-1 text-[11px] leading-4 text-(--cg-faint) tabular-nums"
+          >
             {summary.line}
             {summary.throttled && (
-              <span className="block text-(--cg-muted)">Telegram is limiting speed; a higher setting won’t help.</span>
+              <span className="ml-auto flex items-center gap-1 text-(--cg-danger)">
+                <span aria-hidden className="size-1.5 rounded-full bg-current" />
+                Throttled
+              </span>
             )}
           </DropdownMenu.Label>
         )}
@@ -137,6 +161,102 @@ function statusText(task: UploadTask): string {
   }
 }
 
+function downloadStatusText(task: DownloadTask): string {
+  const progress = `${formatSize(task.receivedBytes)} of ${formatSize(task.size)}`;
+  switch (task.status) {
+    case "downloading": {
+      if (task.bytesPerSecond === null) return task.receivedBytes > 0 ? progress : `Starting · ${formatSize(task.size)}`;
+      const left = formatTimeLeft(task.size - task.receivedBytes, task.bytesPerSecond);
+      return [progress, formatSpeed(task.bytesPerSecond), left].filter(Boolean).join(" · ");
+    }
+    case "done":
+      return `Downloaded · ${formatSize(task.size)}`;
+    case "cancelled":
+      return "Download cancelled";
+    case "failed":
+      return task.error ?? "Download failed";
+  }
+}
+
+function DownloadButtons({ task, actions }: { task: DownloadTask; actions: UploadActions }) {
+  const { status, id, name } = task;
+  if (status === "done") {
+    return (
+      <m.span initial={{ scale: 0, rotate: -30 }} animate={{ scale: 1, rotate: 0 }} transition={POP} className="grid size-8 place-items-center">
+        <Check aria-label="Downloaded" className="size-4 shrink-0 text-(--cg-accent-text)" />
+      </m.span>
+    );
+  }
+  if (status === "failed" || status === "cancelled") {
+    return actions.onRetryDownload ? (
+      <button type="button" aria-label={`Retry downloading ${name}`} onClick={() => actions.onRetryDownload?.(id)} className={ICON_BUTTON}>
+        <RotateCw className="size-4" />
+      </button>
+    ) : null;
+  }
+  return actions.onCancelDownload ? (
+    <button type="button" aria-label={`Cancel downloading ${name}`} onClick={() => actions.onCancelDownload?.(id)} className={ICON_BUTTON}>
+      <X className="size-4" />
+    </button>
+  ) : null;
+}
+
+/** One upload or download in the list. */
+function TransferRow(props: {
+  name: string;
+  status: string;
+  failed: boolean;
+  error: string | null;
+  /** 0 to 1, or null for no bar. */
+  fraction: number | null;
+  paused?: boolean;
+  downloading?: boolean;
+  children: ReactNode;
+}) {
+  const { name, status, failed, error, fraction, paused, downloading, children } = props;
+  return (
+    <m.li
+      className="overflow-hidden rounded-2xl"
+      initial={{ opacity: 0, height: 0 }}
+      animate={{ opacity: 1, height: "auto" }}
+      exit={{ opacity: 0, height: 0 }}
+      transition={GLIDE}
+    >
+      <div className="px-3 py-2">
+        <div className="flex items-center gap-1">
+          <div className="min-w-0 flex-1 pr-1">
+            <p className="flex items-center gap-1.5 text-sm font-medium" title={name}>
+              {downloading && <Download aria-label="Download" className="size-3.5 shrink-0 text-(--cg-muted)" />}
+              <span className="truncate">{name}</span>
+            </p>
+            <p className={`truncate text-xs tabular-nums ${failed ? "text-(--cg-danger)" : "text-(--cg-muted)"}`} title={error ?? undefined}>
+              {status}
+            </p>
+          </div>
+          {children}
+        </div>
+        {fraction !== null && (
+          <div
+            role="progressbar"
+            aria-label={`${name} progress`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(fraction * 100)}
+            className="mt-2 h-1 overflow-hidden rounded-full bg-(--cg-field)"
+          >
+            <m.div
+              className={`h-full rounded-full transition-colors ${paused ? "bg-(--cg-muted)" : "bg-(--cg-accent)"}`}
+              initial={false}
+              animate={{ width: `${fraction * 100}%` }}
+              transition={FOLLOW}
+            />
+          </div>
+        )}
+      </div>
+    </m.li>
+  );
+}
+
 function TaskButtons({ task, actions }: { task: UploadTask; actions: UploadActions }) {
   const { status, id, name } = task;
   if (status === "done") {
@@ -175,29 +295,39 @@ function TaskButtons({ task, actions }: { task: UploadTask; actions: UploadActio
 
 /** Uploads in progress and recently finished, pinned to the corner. Slides in and out. */
 export function UploadPanel(props: UploadPanelProps) {
-  return <AnimatePresence>{props.uploads.length > 0 && <Panel key="uploads" {...props} />}</AnimatePresence>;
+  const shown = props.uploads.length + (props.downloads?.length ?? 0) > 0;
+  return <AnimatePresence>{shown && <Panel key="uploads" {...props} />}</AnimatePresence>;
 }
 
-function Panel({ uploads, transfer, speed, onSpeedChange, ...actions }: UploadPanelProps) {
+function Panel({ uploads, downloads = [], transfer, speed, onSpeedChange, ...actions }: UploadPanelProps) {
   const active = uploads.filter(isActive);
   const paused = uploads.filter((t) => t.status === "paused");
-  const finished = uploads.length - active.length - paused.length;
-  const totalSpeed = uploads.reduce((sum, t) => sum + (t.status === "uploading" ? (t.bytesPerSecond ?? 0) : 0), 0);
+  const receiving = downloads.filter((t) => t.status === "downloading");
+  const finished = uploads.length - active.length - paused.length + downloads.length - receiving.length;
+  const count = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
   const bulk = [
     ...(active.some((t) => t.status !== "saving") ? [{ label: "Pause all", onSelect: actions.onPauseAll }] : []),
     ...(paused.length > 0 ? [{ label: "Resume all", onSelect: actions.onResumeAll }] : []),
     ...(finished > 0 ? [{ label: "Clear finished", onSelect: actions.onClearFinished }] : []),
   ];
   const title =
-    active.length > 0
-      ? `Uploading ${active.length} ${active.length === 1 ? "file" : "files"}`
-      : paused.length > 0
-        ? `${paused.length} paused`
-        : "Uploads";
+    active.length > 0 && receiving.length > 0
+      ? `${active.length} up · ${receiving.length} down`
+      : active.length > 0
+        ? `Uploading ${count(active.length)}`
+        : receiving.length > 0
+          ? `Downloading ${count(receiving.length)}`
+          : paused.length > 0
+            ? `${paused.length} paused`
+            : downloads.length > 0 && uploads.length === 0
+              ? "Downloads"
+              : uploads.length > 0 && downloads.length === 0
+                ? "Uploads"
+                : "Transfers";
 
   return (
     <m.section
-      aria-label="Uploads"
+      aria-label="Transfers"
       className="cg-panel cg-menu fixed right-4 bottom-4 z-30 flex max-h-[50dvh] w-[min(380px,calc(100vw-2rem))] flex-col rounded-[24px] p-2"
       initial={{ opacity: 0, y: 24, scale: 0.97 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -206,9 +336,6 @@ function Panel({ uploads, transfer, speed, onSpeedChange, ...actions }: UploadPa
     >
       <header className="flex items-center gap-2 py-1 pr-1 pl-3">
         <h2 className="text-sm font-semibold">{title}</h2>
-        {totalSpeed > 0 && (
-          <span className="text-xs text-(--cg-muted) tabular-nums" aria-label="Upload speed">{formatSpeed(totalSpeed)}</span>
-        )}
         <span className="ml-auto" />
         {onSpeedChange ? (
           <SpeedMenu speed={speed} onSpeedChange={onSpeedChange} transfer={transfer} bulk={bulk} />
@@ -222,50 +349,33 @@ function Panel({ uploads, transfer, speed, onSpeedChange, ...actions }: UploadPa
       </header>
       <ul className="min-h-0 overflow-y-auto">
         <AnimatePresence initial={false}>
+        {downloads.map((task) => (
+          <TransferRow
+            key={task.id}
+            name={task.name}
+            status={downloadStatusText(task)}
+            failed={task.status === "failed"}
+            error={task.error}
+            fraction={task.status === "downloading" ? (task.size > 0 ? task.receivedBytes / task.size : 0) : null}
+            downloading
+          >
+            <DownloadButtons task={task} actions={actions} />
+          </TransferRow>
+        ))}
         {uploads.map((task) => {
-          const fraction = task.size > 0 ? task.sentBytes / task.size : 0;
           const showBar = task.status === "uploading" || task.status === "saving" || task.status === "paused";
           return (
-            <m.li
+            <TransferRow
               key={task.id}
-              className="overflow-hidden rounded-2xl"
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={GLIDE}
+              name={task.name}
+              status={statusText(task)}
+              failed={task.status === "failed"}
+              error={task.error}
+              fraction={showBar ? (task.size > 0 ? task.sentBytes / task.size : 0) : null}
+              paused={task.status === "paused"}
             >
-              <div className="px-3 py-2">
-              <div className="flex items-center gap-1">
-                <div className="min-w-0 flex-1 pr-1">
-                  <p className="truncate text-sm font-medium" title={task.name}>{task.name}</p>
-                  <p
-                    className={`truncate text-xs tabular-nums ${task.status === "failed" ? "text-(--cg-danger)" : "text-(--cg-muted)"}`}
-                    title={task.error ?? undefined}
-                  >
-                    {statusText(task)}
-                  </p>
-                </div>
-                <TaskButtons task={task} actions={actions} />
-              </div>
-              {showBar && (
-                <div
-                  role="progressbar"
-                  aria-label={`${task.name} progress`}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={Math.round(fraction * 100)}
-                  className="mt-2 h-1 overflow-hidden rounded-full bg-(--cg-field)"
-                >
-                  <m.div
-                    className={`h-full rounded-full transition-colors ${task.status === "paused" ? "bg-(--cg-muted)" : "bg-(--cg-accent)"}`}
-                    initial={false}
-                    animate={{ width: `${fraction * 100}%` }}
-                    transition={FOLLOW}
-                  />
-                </div>
-              )}
-              </div>
-            </m.li>
+              <TaskButtons task={task} actions={actions} />
+            </TransferRow>
           );
         })}
         </AnimatePresence>

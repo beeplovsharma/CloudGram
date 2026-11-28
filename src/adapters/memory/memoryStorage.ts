@@ -10,7 +10,15 @@ export interface MemoryStorageOptions {
 
 export interface MemoryStorage extends StorageChannel {
   /** Every message in the pretend channel, by id. */
-  messages: Map<number, { text?: string; name?: string; bytes?: number }>;
+  messages: Map<number, StoredMessage>;
+}
+
+interface StoredMessage {
+  text?: string;
+  name?: string;
+  bytes?: number;
+  /** The file's contents, kept so it can be downloaded again. */
+  data?: Uint8Array[];
 }
 
 const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,8 +31,8 @@ export function createMemoryStorage({
   const messages: MemoryStorage["messages"] = new Map();
   let nextId = 1;
   /** Bytes already sent for parts not finished yet, by resume key. */
-  const resumable = new Map<string, { size: number; sent: number }>();
-  const add = (message: { text?: string; name?: string; bytes?: number }) => {
+  const resumable = new Map<string, { size: number; sent: number; data: Uint8Array[] }>();
+  const add = (message: StoredMessage) => {
     const id = nextId++;
     messages.set(id, message);
     return id;
@@ -47,23 +55,34 @@ export function createMemoryStorage({
       async uploadPart({ name, source, resumeKey, onProgress, signal }) {
         const step = 256 * 1024;
         const earlier = resumeKey ? resumable.get(resumeKey) : undefined;
-        const progress = earlier?.size === source.size ? earlier : { size: source.size, sent: 0 };
+        const progress = earlier?.size === source.size ? earlier : { size: source.size, sent: 0, data: [] };
         if (resumeKey) resumable.set(resumeKey, progress);
         let sent = progress.sent;
         onProgress?.(sent);
         while (sent < source.size) {
           signal?.throwIfAborted();
           const length = Math.min(step, source.size - sent);
-          await source.read(sent, length);
+          const chunk = await source.read(sent, length);
           if (bytesPerSecond > 0) await tick((length / bytesPerSecond) * 1000);
           signal?.throwIfAborted();
           sent += length;
+          progress.data.push(chunk);
           progress.sent = sent;
           onProgress?.(sent);
         }
         signal?.throwIfAborted();
         if (resumeKey) resumable.delete(resumeKey);
-        return add({ name, bytes: source.size });
+        return add({ name, bytes: source.size, data: progress.data });
+      },
+      async *downloadPart(messageId, signal) {
+        const data = messages.get(messageId)?.data;
+        if (!data) throw new Error(`message ${messageId} holds no file`);
+        for (const chunk of data) {
+          signal?.throwIfAborted();
+          if (bytesPerSecond > 0) await tick((chunk.length / bytesPerSecond) * 1000);
+          signal?.throwIfAborted();
+          yield chunk;
+        }
       },
       async deleteMessages(ids) {
         ids.forEach((id) => messages.delete(id));

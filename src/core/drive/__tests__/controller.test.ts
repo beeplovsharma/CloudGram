@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createMemoryStorage } from "@/adapters/memory/memoryStorage";
 import { AuthError } from "../../ports/telegramAuth";
 import type { LocalFile, StorageChannel } from "../../ports/storage";
+import { SaveCancelled, type FileSaver } from "../../ports/fileSaver";
 import { encodeEntry } from "../catalog";
 import { copyName, DriveActionError, DriveController, joinPath, parentOf, partName, sliceSource, SpeedMeter, splitIntoParts } from "../controller";
 
@@ -574,5 +575,115 @@ describe("folders", () => {
     expect(joinPath("/a", "b")).toBe("/a/b");
     expect(parentOf("/a/b")).toBe("/a");
     expect(parentOf("/a")).toBe("/");
+  });
+});
+
+describe("downloading", () => {
+  /** A saver that keeps what is written, or refuses as a closed dialog would. */
+  function memorySaver({ maxBytes = null, cancel = false }: { maxBytes?: number | null; cancel?: boolean } = {}) {
+    const saved: { name: string; bytes: number[]; closed: boolean; aborted: boolean }[] = [];
+    const saver: FileSaver = {
+      maxBytes,
+      async create(name) {
+        if (cancel) throw new SaveCancelled();
+        const file = { name, bytes: [] as number[], closed: false, aborted: false };
+        saved.push(file);
+        return {
+          write: async (chunk) => void chunk.forEach((byte) => file.bytes.push(byte)),
+          close: async () => void (file.closed = true),
+          abort: async () => void (file.aborted = true),
+        };
+      },
+    };
+    return { saver, saved };
+  }
+
+  /** A file whose byte at offset i is i % 251. */
+  const patterned = (name: string, size: number): LocalFile => ({
+    name,
+    type: "application/octet-stream",
+    size,
+    read: async (offset, length) => Uint8Array.from({ length }, (_, i) => (offset + i) % 251),
+  });
+
+  async function uploaded(size: number, options: { maxPartBytes?: number; maxBytes?: number | null; cancel?: boolean } = {}) {
+    const storage = createMemoryStorage({ maxPartBytes: options.maxPartBytes });
+    const { saver, saved } = memorySaver(options);
+    let ids = 0;
+    const drive = new DriveController(storage, { newId: () => `id-${++ids}`, now: () => 1000, saver });
+    await drive.load();
+    drive.upload([patterned("data.bin", size)], "/");
+    await settled(drive);
+    return { drive, storage, saved, file: drive.getState().items[0] };
+  }
+
+  const downloadsSettled = (drive: DriveController) =>
+    vi.waitFor(() => expect(drive.getState().downloads.every((t) => t.status !== "downloading")).toBe(true));
+
+  it("joins split parts back into one file, in order", async () => {
+    const size = 2_500_000;
+    const { drive, saved, file } = await uploaded(size, { maxPartBytes: 1_000_000 });
+    expect(file.parts).toHaveLength(3);
+    drive.download(file.id);
+    await downloadsSettled(drive);
+    expect(drive.getState().downloads[0]).toMatchObject({ status: "done", receivedBytes: size, name: "data.bin" });
+    expect(saved[0].closed).toBe(true);
+    expect(saved[0].bytes).toHaveLength(size);
+    expect(saved[0].bytes.every((byte, i) => byte === i % 251)).toBe(true);
+  });
+
+  it("drops the task quietly when the save dialog is closed", async () => {
+    const { drive, file } = await uploaded(1000, { cancel: true });
+    drive.download(file.id);
+    await vi.waitFor(() => expect(drive.getState().downloads).toEqual([]));
+  });
+
+  it("refuses files too large for the saver, and files with no stored parts", async () => {
+    const { drive, file } = await uploaded(1000, { maxBytes: 500 });
+    expect(drive.canDownload(file)).toMatch("Too large");
+    expect(() => drive.download(file.id)).toThrow(DriveActionError);
+    expect(drive.canDownload({ ...file, parts: undefined })).toMatch("no contents");
+  });
+
+  it("is unavailable without a saver", async () => {
+    const { drive } = setup();
+    expect(drive.canDownload({ id: "x", name: "x", size: 1, folderPath: "/", modifiedAt: 0, parts: [{ messageId: 1, size: 1 }] })).not.toBeNull();
+  });
+
+  it("fails when a part comes back short, discarding what was written, and can be retried", async () => {
+    const { drive, storage, saved, file } = await uploaded(1000);
+    const data = storage.messages.get(file.parts![0].messageId)!.data!;
+    const whole = data.slice();
+    data.splice(0, data.length, whole[0].subarray(0, 10));
+    drive.download(file.id);
+    await downloadsSettled(drive);
+    const [task] = drive.getState().downloads;
+    expect(task.status).toBe("failed");
+    expect(task.error).toMatch("incomplete");
+    expect(saved[0].aborted).toBe(true);
+
+    data.splice(0, data.length, ...whole);
+    drive.retryDownload(task.id);
+    await downloadsSettled(drive);
+    expect(drive.getState().downloads[0].status).toBe("done");
+    expect(saved[1].bytes).toHaveLength(1000);
+  });
+
+  it("cancels, discarding what was written", async () => {
+    const storage = createMemoryStorage({ bytesPerSecond: 100_000 });
+    const { saver, saved } = memorySaver();
+    const drive = new DriveController(storage, { saver });
+    await drive.load();
+    // Uploading is slowed too, so add the file directly.
+    const messageId = await storage.files.uploadPart({ name: "a", type: "", source: patterned("a", 1) });
+    storage.messages.get(messageId)!.data = Array.from({ length: 50 }, () => new Uint8Array(1000));
+    drive.getState().items.push({ id: "f", name: "a", size: 50_000, folderPath: "/", modifiedAt: 0, parts: [{ messageId, size: 50_000 }] });
+    drive.download("f");
+    const [task] = drive.getState().downloads;
+    drive.cancelDownload(task.id);
+    await vi.waitFor(() => expect(saved[0]?.aborted).toBe(true));
+    expect(drive.getState().downloads[0].status).toBe("cancelled");
+    drive.clearFinished();
+    expect(drive.getState().downloads).toEqual([]);
   });
 });

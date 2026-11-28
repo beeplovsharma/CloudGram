@@ -350,6 +350,47 @@ describe("the catalog log", () => {
   });
 });
 
+describe("downloading a part", () => {
+  const documentMessage = (id: number) =>
+    new Api.Message({
+      id,
+      peerId: new Api.PeerChannel({ channelId: helpers.returnBigInt(777) }),
+      date: 0,
+      message: "",
+      media: new Api.MessageMediaDocument({}),
+    });
+
+  it("fetches the message afresh and streams its file in order", async () => {
+    const { storage, client, requests } = setup((request) =>
+      request instanceof Api.channels.GetMessages
+        ? new Api.messages.ChannelMessages({ pts: 0, count: 1, messages: [documentMessage(41)], topics: [], chats: [], users: [] })
+        : true
+    );
+    const iterDownload = vi.fn(async function* (_media: unknown, params: { requestSize?: number }) {
+      expect(params.requestSize).toBe(UPLOAD_PART_BYTES);
+      yield Buffer.from([1, 2]);
+      yield Buffer.from([3]);
+    });
+    Object.assign(client, { iterDownload });
+
+    const chunks: number[][] = [];
+    for await (const chunk of storage.files.downloadPart(41)) chunks.push([...chunk]);
+    expect(chunks).toEqual([[1, 2], [3]]);
+    const get = requests.find((r) => r instanceof Api.channels.GetMessages) as any;
+    expect(get.id[0]).toMatchObject({ id: 41 });
+    expect(String(get.channel.accessHash)).toBe("99");
+    expect(iterDownload.mock.calls[0][0]).toBeInstanceOf(Api.MessageMediaDocument);
+  });
+
+  it("fails when the message holds no file", async () => {
+    const { storage } = setup(() => new Api.messages.ChannelMessages({ pts: 0, count: 0, messages: [], topics: [], chats: [], users: [] }));
+    const read = async () => {
+      for await (const _ of storage.files.downloadPart(5)) void _;
+    };
+    await expect(read()).rejects.toThrow("holds no file");
+  });
+});
+
 describe("deleting", () => {
   it("deletes in batches of 100", async () => {
     const { storage, requests } = setup(() => new Api.messages.AffectedMessages({ pts: 0, ptsCount: 0 }));
