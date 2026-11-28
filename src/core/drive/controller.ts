@@ -24,11 +24,28 @@ import {
   encodeEntry,
   MAX_BULK_IDS,
   MAX_ENTRY_LENGTH,
-  type AddFileEntry,
   type BulkOp,
   type CatalogEntry,
 } from "./catalog";
 import { hasPreview } from "./view";
+import {
+  CHUNK,
+  PLAIN_CHUNK,
+  chunkCount,
+  createVault,
+  decryptChunk,
+  encryptedSize,
+  encryptingSource,
+  fileKey,
+  newFileKey,
+  rewrapVault,
+  seal,
+  unlockVault,
+  unseal,
+  WrongPassword,
+  type Sealed,
+  type VaultDetails,
+} from "./vaultCrypto";
 import type { DriveItem, StoredPart } from "./types";
 
 export type UploadStatus =
@@ -50,6 +67,8 @@ export interface UploadTask {
   bytesPerSecond: number | null;
   status: UploadStatus;
   error: string | null;
+  /** Encrypting into, or decrypting out of, the vault: its name hides when the vault locks. */
+  vault?: boolean;
 }
 
 export type DownloadStatus = "queued" | "downloading" | "paused" | "done" | "failed" | "cancelled";
@@ -65,6 +84,8 @@ export interface DownloadTask {
   bytesPerSecond: number | null;
   status: DownloadStatus;
   error: string | null;
+  /** Saving a vault file: its name hides when the vault locks. */
+  vault?: boolean;
 }
 
 export interface DriveState {
@@ -75,6 +96,8 @@ export interface DriveState {
   folders: string[];
   uploads: UploadTask[];
   downloads: DownloadTask[];
+  /** Whether there is a vault, and whether it's open. */
+  vault: { status: "none" | "locked" | "unlocked" };
   /** Files others sent from their CloudGram: loading, or why it failed. */
   shared: { status: "idle" | "loading" | "ready" | "error"; error: string | null };
   /** What the transfers are doing, while any upload runs. */
@@ -93,6 +116,8 @@ export interface DriveOptions {
   seedFolders?: string[];
   /** Where downloads are written. Leave out and downloads are unavailable. */
   saver?: FileSaver;
+  /** PBKDF2 rounds for a new vault; fewer only to keep tests quick. */
+  vaultRounds?: number;
 }
 
 /** What trashing or archiving a folder changed, so it can be undone. */
@@ -144,6 +169,7 @@ const INITIAL: DriveState = {
   uploads: [],
   downloads: [],
   shared: { status: "idle", error: null },
+  vault: { status: "none" },
   transfer: null,
   speed: { choice: "auto", active: "standard" },
 };
@@ -212,6 +238,13 @@ export class DriveController {
   private listeners = new Set<() => void>();
   private readonly catalog = new Catalog();
   private readonly files = new Map<string, LocalFile>();
+  /** What an upload does beyond storing the file: encrypt it into the vault, or replace another. */
+  private readonly plans = new Map<string, UploadPlan>();
+  /** The vault key while unlocked; forgotten on locking. */
+  private vaultKey: CryptoKey | null = null;
+  /** Unlocked vault files' keys and details, by id. */
+  private readonly vaultFiles = new Map<string, { key: CryptoKey; details: VaultDetails; sealed: Sealed }>();
+  private vaultItems: DriveItem[] = [];
   private readonly aborts = new Map<string, AbortController>();
   private readonly downloadAborts = new Map<string, AbortController>();
   /**
@@ -232,6 +265,7 @@ export class DriveController {
   private readonly newId: () => string;
   private readonly now: () => number;
   private readonly saver: FileSaver | null;
+  private readonly vaultRounds: number | undefined;
 
   constructor(
     private readonly storage: StorageChannel,
@@ -241,6 +275,7 @@ export class DriveController {
     this.now = options.now ?? Date.now;
     this.parallel = Math.max(1, options.parallelUploads ?? PARALLEL_UPLOADS);
     this.saver = options.saver ?? null;
+    this.vaultRounds = options.vaultRounds;
     if (options.seed || options.seedFolders) {
       this.catalog.seed(options.seed ?? [], options.seedFolders);
       this.state = { ...this.state, items: this.catalog.items, folders: this.catalog.folders };
@@ -265,14 +300,29 @@ export class DriveController {
 
   /** Queues files for upload into `folder`. */
   upload = (files: LocalFile[], folder: string): void => {
-    const tasks = files.map((file) => {
-      const id = this.newId();
-      this.files.set(id, file);
-      return { id, name: file.name, size: file.size, folder, sentBytes: 0, bytesPerSecond: null, status: "queued", error: null } as const;
-    });
-    this.set({ uploads: [...this.state.uploads, ...tasks] });
+    for (const file of files) this.enqueue(file, folder);
     void this.pump();
   };
+
+  /** Adds one upload to the queue; `plan` says if it goes to the vault or replaces another file. */
+  private enqueue(file: LocalFile, folder: string, plan?: UploadPlan, id = this.newId()): void {
+    this.files.set(id, file);
+    if (plan) this.plans.set(id, plan);
+    const size = plan?.vault ? encryptedSize(file.size) : file.size;
+    const vault = Boolean(plan?.vault) || Boolean(plan?.replaces && this.vaultFiles.has(plan.replaces.id));
+    const task: UploadTask = {
+      id,
+      name: file.name,
+      size,
+      folder,
+      sentBytes: 0,
+      bytesPerSecond: null,
+      status: "queued",
+      error: null,
+      ...(vault && { vault }),
+    };
+    this.set({ uploads: [...this.state.uploads, task] });
+  }
 
   /** Stops an upload, keeping what was sent. The next queued file starts meanwhile. */
   pause = (id: string): void => {
@@ -327,7 +377,8 @@ export class DriveController {
   thumbnail = (item: DriveItem): Promise<Uint8Array | null> => {
     const first = item.parts?.[0];
     const fetch = this.storage.files.thumbnail?.bind(this.storage.files);
-    if (!first || !fetch || !hasPreview(item)) return Promise.resolve(null);
+    // Vault files have none: Telegram holds only their ciphertext.
+    if (!first || !fetch || !hasPreview(item) || item.vault) return Promise.resolve(null);
     let preview = this.thumbnails.get(first.messageId);
     if (!preview) {
       preview = fetch(first.messageId).catch(() => {
@@ -344,11 +395,17 @@ export class DriveController {
    * parts, for streaming. Only what is asked for is fetched.
    */
   readRange = (item: DriveItem, start: number, end: number, signal?: AbortSignal): AsyncIterable<Uint8Array> => {
+    if (item.vault) return this.readVaultRange(item, start, end, signal);
+    return this.readStored(item.parts ?? [], start, end, signal);
+  };
+
+  /** Stored bytes `start` up to `end` across `parts`, as they are in Telegram. */
+  private readStored(parts: readonly StoredPart[], start: number, end: number, signal?: AbortSignal): AsyncIterable<Uint8Array> {
     const storage = this.storage;
     return {
       async *[Symbol.asyncIterator]() {
         let partStart = 0;
-        for (const part of item.parts ?? []) {
+        for (const part of parts) {
           const partEnd = partStart + part.size;
           const from = Math.max(start, partStart);
           const to = Math.min(end, partEnd);
@@ -360,7 +417,49 @@ export class DriveController {
         }
       },
     };
-  };
+  }
+
+  /**
+   * Plain bytes of a vault file: reads the whole encrypted chunks around the
+   * range in one go, and decrypts each as it completes.
+   */
+  private readVaultRange(item: DriveItem, start: number, end: number, signal?: AbortSignal): AsyncIterable<Uint8Array> {
+    const unlocked = this.vaultFiles.get(item.id);
+    if (!unlocked) throw new DriveActionError("The vault is locked.");
+    const { key } = unlocked;
+    const total = encryptedSize(item.size);
+    const count = chunkCount(item.size);
+    const first = Math.floor(start / PLAIN_CHUNK);
+    const last = Math.floor((Math.max(end, start + 1) - 1) / PLAIN_CHUNK);
+    const encrypted = this.readStored(item.parts ?? [], first * CHUNK, Math.min(total, (last + 1) * CHUNK), signal);
+    return {
+      async *[Symbol.asyncIterator]() {
+        if (end <= start) return;
+        let index = first;
+        let buffer = new Uint8Array(0);
+        const chunkLength = (i: number) => Math.min(CHUNK, total - i * CHUNK);
+        const emit = async (sealed: Uint8Array) => {
+          const plain = await decryptChunk(key, index, sealed, index === count - 1);
+          const plainStart = index * PLAIN_CHUNK;
+          index++;
+          return plain.subarray(Math.max(0, start - plainStart), Math.min(plain.length, end - plainStart));
+        };
+        for await (const piece of encrypted) {
+          const joined = new Uint8Array(buffer.length + piece.length);
+          joined.set(buffer);
+          joined.set(piece, buffer.length);
+          buffer = joined;
+          while (index <= last && buffer.length >= chunkLength(index)) {
+            const length = chunkLength(index);
+            const out = await emit(buffer.subarray(0, length));
+            buffer = buffer.slice(length);
+            if (out.length) yield out;
+          }
+        }
+        if (index <= last) throw new DownloadError("Telegram returned an incomplete file. Try again.");
+      },
+    };
+  }
 
   /** Whether files can be sent to Telegram chats from here. */
   get canShare(): boolean {
@@ -472,6 +571,7 @@ export class DriveController {
       bytesPerSecond: null,
       status,
       error: null,
+      ...(item.vault && { vault: true }),
     };
   }
 
@@ -592,6 +692,14 @@ export class DriveController {
     const name = cleanName(input);
     if (!name) throw new DriveActionError("Enter a name of up to 255 characters.");
     if (name === item.name) return;
+    if (item.vault) {
+      // The new name is sealed like the old one; Telegram never sees it.
+      const unlocked = this.vaultFiles.get(id);
+      if (!unlocked || !this.vaultKey) throw new DriveActionError("The vault is locked.");
+      await this.record([{ op: "vset", id, sealed: await seal(this.vaultKey, { ...unlocked.details, name }), at: this.now() }]);
+      await this.refreshVault();
+      return;
+    }
     await this.record([{ op: "rename", id, name, at: this.now() }]);
   };
 
@@ -749,7 +857,157 @@ export class DriveController {
   }
 
   private publishCatalog(): void {
-    this.set({ items: [...this.catalog.items, ...this.sharedItems], folders: this.catalog.folders });
+    // Vault files deleted meanwhile, here or elsewhere, drop out at once.
+    const present = new Set(this.catalog.vaultRecords.map((record) => record.id));
+    this.vaultItems = this.vaultItems.filter((item) => present.has(item.id));
+    const status = !this.catalog.vault ? "none" : this.vaultKey ? "unlocked" : "locked";
+    this.set({
+      items: [...this.catalog.items, ...this.sharedItems, ...this.vaultItems],
+      folders: this.catalog.folders,
+      vault: { status },
+    });
+  }
+
+  /** Makes a new vault with this password. Rejects with a DriveActionError. */
+  setUpVault = async (password: string): Promise<void> => {
+    await this.loading;
+    if (this.catalog.vault) throw new DriveActionError("There’s already a vault.");
+    if (password.length < VAULT_PASSWORD_MIN) throw new DriveActionError(`Use at least ${VAULT_PASSWORD_MIN} characters.`);
+    const { setup, key } = await createVault(password, this.vaultRounds);
+    await this.record([{ op: "vault", ...setup, at: this.now() }]);
+    this.vaultKey = key;
+    await this.refreshVault();
+  };
+
+  /** Opens the vault. Rejects with a DriveActionError when the password is wrong. */
+  unlockVault = async (password: string): Promise<void> => {
+    await this.loading;
+    const setup = this.catalog.vault;
+    if (!setup) throw new DriveActionError("There’s no vault yet.");
+    try {
+      this.vaultKey = await unlockVault(password, setup);
+    } catch (error) {
+      throw new DriveActionError(error instanceof WrongPassword ? error.message : describeError(error));
+    }
+    await this.refreshVault();
+  };
+
+  /**
+   * Closes the vault, forgetting its keys. Transfers already under way keep
+   * the keys they started with and finish.
+   */
+  lockVault = (): void => {
+    this.vaultKey = null;
+    this.vaultFiles.clear();
+    this.vaultItems = [];
+    // Vault file names leave the screen too: finished transfers go, running ones go nameless.
+    const hide = <T extends { vault?: boolean; name: string; status: string }>(tasks: T[], over: string[]) =>
+      tasks
+        .filter((task) => !task.vault || !over.includes(task.status))
+        .map((task) => (task.vault ? { ...task, name: VAULT_FILE_LABEL } : task));
+    this.set({
+      uploads: hide(this.state.uploads, ["done", "failed", "cancelled"]),
+      downloads: hide(this.state.downloads, ["done", "failed", "cancelled"]),
+    });
+    this.publishCatalog();
+  };
+
+  /** Re-wraps the vault key: no file is encrypted again. Rejects with a DriveActionError. */
+  changeVaultPassword = async (oldPassword: string, newPassword: string): Promise<void> => {
+    const setup = this.catalog.vault;
+    if (!setup) throw new DriveActionError("There’s no vault yet.");
+    if (newPassword.length < VAULT_PASSWORD_MIN) throw new DriveActionError(`Use at least ${VAULT_PASSWORD_MIN} characters.`);
+    try {
+      const next = await rewrapVault(oldPassword, newPassword, setup);
+      await this.record([{ op: "vault", ...next, at: this.now() }]);
+    } catch (error) {
+      throw new DriveActionError(error instanceof WrongPassword ? "The current password is wrong." : describeError(error));
+    }
+  };
+
+  /** Encrypts files from the device straight into the vault. */
+  uploadToVault = async (files: LocalFile[]): Promise<void> => {
+    const vaultKey = this.requireVault();
+    for (const file of files) {
+      const id = this.newId();
+      this.enqueue(file, "/", await this.vaultPlan(vaultKey, file.name, file.type, file.size), id);
+    }
+    void this.pump();
+  };
+
+  /**
+   * Moves drive files into the vault: each is read, encrypted and stored
+   * again, and the original is deleted once the encrypted copy is saved.
+   */
+  moveToVault = async (ids: string[]): Promise<void> => {
+    const vaultKey = this.requireVault();
+    for (const item of ids.map((id) => this.item(id))) {
+      if (item.vault || item.shared || !item.parts?.length) continue;
+      const plan = await this.vaultPlan(vaultKey, item.name, item.type ?? "", item.size);
+      this.enqueue(this.sourceOf(item), "/", { ...plan, replaces: { id: item.id, parts: item.parts } });
+    }
+    void this.pump();
+  };
+
+  /** Decrypts vault files back into the drive, in `folder`, deleting the encrypted copies after. */
+  moveOutOfVault = async (ids: string[], folder = "/"): Promise<void> => {
+    this.requireVault();
+    for (const item of ids.map((id) => this.item(id))) {
+      if (!item.vault || !item.parts?.length) continue;
+      this.enqueue(this.sourceOf(item), folder, { replaces: { id: item.id, parts: item.parts } });
+    }
+    void this.pump();
+  };
+
+  private requireVault(): CryptoKey {
+    if (!this.vaultKey) throw new DriveActionError(this.catalog.vault ? "The vault is locked." : "Set up the vault first.");
+    return this.vaultKey;
+  }
+
+  /** A new file key, and the file's details sealed with the vault key, ready for its entry. */
+  private async vaultPlan(vaultKey: CryptoKey, name: string, type: string, size: number): Promise<UploadPlan> {
+    const raw = newFileKey();
+    const details: VaultDetails = { name, type, size, key: raw, at: this.now() };
+    return { vault: { key: await fileKey(raw), sealed: await seal(vaultKey, details) } };
+  }
+
+  /** A stored file read as a local one, for storing again: encrypted, or decrypted. */
+  private sourceOf(item: DriveItem): LocalFile {
+    const read = async (offset: number, length: number) => {
+      const out = new Uint8Array(length);
+      let filled = 0;
+      for await (const chunk of this.readRange(item, offset, offset + length)) {
+        out.set(chunk, filled);
+        filled += chunk.length;
+      }
+      return filled === length ? out : out.subarray(0, filled);
+    };
+    return { name: item.name, type: item.type ?? "", size: item.size, read };
+  }
+
+  /** Decrypts the details of vault files not seen yet, while unlocked. */
+  private async refreshVault(): Promise<void> {
+    const key = this.vaultKey;
+    if (!key) return this.publishCatalog();
+    const records = this.catalog.vaultRecords;
+    for (const record of records) {
+      const known = this.vaultFiles.get(record.id);
+      if (known && known.sealed === record.sealed) continue;
+      const details = await unseal(key, record.sealed);
+      // Locked meanwhile, or sealed by another vault: leave it.
+      if (!details || this.vaultKey !== key) continue;
+      this.vaultFiles.set(record.id, { key: await fileKey(details.key), details, sealed: record.sealed });
+    }
+    if (this.vaultKey !== key) return;
+    this.vaultItems = records.flatMap((record) => {
+      const file = this.vaultFiles.get(record.id);
+      if (!file) return [];
+      const { name, type, size, at } = file.details;
+      // Parts must add up to the encrypted size; otherwise the details don't belong to them.
+      if (record.parts.reduce((sum, part) => sum + part.size, 0) !== encryptedSize(size)) return [];
+      return [{ id: record.id, name, type, size, folderPath: "/", modifiedAt: at, vault: true, parts: record.parts }];
+    });
+    this.publishCatalog();
   }
 
   /** Files others sent, shown under Shared. */
@@ -858,6 +1116,8 @@ export class DriveController {
       }
       this.set({ status: "ready" });
       this.publishCatalog();
+      // Vault files added elsewhere, while it's open here.
+      void this.refreshVault();
     } catch (error) {
       this.set({ status: "error", error: describeError(error) });
     }
@@ -897,7 +1157,12 @@ export class DriveController {
 
     const abort = new AbortController();
     this.aborts.set(task.id, abort);
-    const ranges = splitIntoParts(file.size, this.storage.files.maxPartBytes);
+    const plan = this.plans.get(task.id);
+    // A vault file is stored encrypted, under a name that says nothing about it.
+    const source: ByteSource = plan?.vault ? encryptingSource(file, plan.vault.key) : file;
+    const storedName = plan?.vault ? `vault-${task.id}.bin` : file.name;
+    const storedType = plan?.vault ? "application/octet-stream" : file.type;
+    const ranges = splitIntoParts(source.size, this.storage.files.maxPartBytes);
     const parts = this.stored.get(task.id) ?? [];
     this.stored.set(task.id, parts);
     let done = sizeOf(parts);
@@ -919,14 +1184,15 @@ export class DriveController {
     this.update(task.id, { status: "uploading", sentBytes: done, bytesPerSecond: null, error: null });
     try {
       // Only the first part carries the preview; a missing one is no reason to fail.
-      const thumbnail = parts.length === 0 && file.thumbnail ? await file.thumbnail().catch(() => null) : null;
+      // Never for the vault: a preview would show what's inside.
+      const thumbnail = parts.length === 0 && !plan?.vault && file.thumbnail ? await file.thumbnail().catch(() => null) : null;
       for (let index = parts.length; index < ranges.length; index++) {
         const range = ranges[index];
         abort.signal.throwIfAborted();
         const messageId = await this.storage.files.uploadPart({
-          name: partName(file.name, index, ranges.length),
-          type: file.type,
-          source: sliceSource(file, range.offset, range.length),
+          name: partName(storedName, index, ranges.length),
+          type: storedType,
+          source: sliceSource(source, range.offset, range.length),
           resumeKey: `${task.id}/${index}`,
           thumbnail: index === 0 ? (thumbnail ?? undefined) : undefined,
           signal: abort.signal,
@@ -941,16 +1207,18 @@ export class DriveController {
       }
       abort.signal.throwIfAborted();
 
-      const entry: AddFileEntry = {
-        op: "add",
-        id: task.id,
-        name: file.name,
-        size: file.size,
-        type: file.type,
-        folder: task.folder,
-        at: this.now(),
-        parts,
-      };
+      const entry: CatalogEntry = plan?.vault
+        ? { op: "vadd", id: task.id, sealed: plan.vault.sealed, at: this.now(), parts }
+        : {
+            op: "add",
+            id: task.id,
+            name: file.name,
+            size: file.size,
+            type: file.type,
+            folder: task.folder,
+            at: this.now(),
+            parts,
+          };
       const text = encodeEntry(entry);
       if (text.length > MAX_ENTRY_LENGTH) throw new UploadError("The file name is too long to store.");
       this.update(task.id, { status: "saving", bytesPerSecond: null });
@@ -959,8 +1227,12 @@ export class DriveController {
       // catalog notes each one as its own rather than as the newest read.
       this.catalog.applyOwn(messageId, entry);
       this.publishCatalog();
+      if (plan?.vault) await this.refreshVault();
+      // Moved: the copy is saved, so the original goes.
+      if (plan?.replaces) await this.removeReplaced(plan.replaces);
       this.files.delete(task.id);
       this.stored.delete(task.id);
+      this.plans.delete(task.id);
       this.update(task.id, { status: "done" });
     } catch (error) {
       if (this.task(task.id)?.status === "cancelled") {
@@ -977,6 +1249,21 @@ export class DriveController {
     } finally {
       this.aborts.delete(task.id);
     }
+  }
+
+  /** Deletes a file that was stored again elsewhere, keeping messages a copy still uses. */
+  private async removeReplaced({ id, parts }: { id: string; parts: StoredPart[] }): Promise<void> {
+    try {
+      await this.record([{ op: "delete", ids: [id], at: this.now() }]);
+    } catch {
+      // The copy is saved either way; the original simply stays.
+      return;
+    }
+    const inUse = new Set(
+      [...this.catalog.items, ...this.catalog.vaultRecords].flatMap((item) => item.parts?.map((p) => p.messageId) ?? [])
+    );
+    const orphans = parts.map((p) => p.messageId).filter((m) => !inUse.has(m));
+    if (orphans.length) await this.storage.files.deleteMessages(orphans).catch(() => {});
   }
 
   private async discardParts(id: string): Promise<void> {
@@ -1002,6 +1289,19 @@ export class DriveController {
 }
 
 class UploadError extends Error {}
+
+/** What a vault transfer is called while the vault is locked. */
+export const VAULT_FILE_LABEL = "Encrypted file";
+
+/** Shortest vault password accepted. */
+export const VAULT_PASSWORD_MIN = 8;
+
+interface UploadPlan {
+  /** Encrypt into the vault: the file's key, and its details already sealed. */
+  vault?: { key: CryptoKey; sealed: Sealed };
+  /** Delete this file once the new copy is saved: the file being moved. */
+  replaces?: { id: string; parts: StoredPart[] };
+}
 
 /** "a.txt", then "a (1).txt", "a (2).txt": files saved to one folder can't share a name. */
 class UniqueNames {

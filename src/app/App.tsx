@@ -14,6 +14,9 @@ import { authController, demoMode } from "./session";
 
 type Preferences = ReturnType<typeof usePreferences>;
 
+/** An open Vault locks after this long without a click, tap, key or scroll. */
+const VAULT_IDLE_MS = 5 * 60 * 1000;
+
 function Drive({ preferences }: { preferences: Preferences }) {
   const sample = useMemo(
     () => (demoMode ? buildSampleDrive(new Date()) : { items: [], folderPaths: [], pinned: [] }),
@@ -46,6 +49,22 @@ function Drive({ preferences }: { preferences: Preferences }) {
     return drive.cancelAll;
   }, [drive]);
   useEffect(() => drive.setSpeed(preferences.uploadSpeed), [drive, preferences.uploadSpeed]);
+  // An open Vault locks itself after a while without use, and when the app is put away for long.
+  const vaultOpen = state.vault.status === "unlocked";
+  useEffect(() => {
+    if (!vaultOpen) return;
+    let timer = setTimeout(drive.lockVault, VAULT_IDLE_MS);
+    const stillHere = () => {
+      clearTimeout(timer);
+      timer = setTimeout(drive.lockVault, VAULT_IDLE_MS);
+    };
+    const events = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
+    for (const event of events) window.addEventListener(event, stillHere, { passive: true });
+    return () => {
+      clearTimeout(timer);
+      for (const event of events) window.removeEventListener(event, stillHere);
+    };
+  }, [drive, vaultOpen]);
   // Closing the tab would stop transfers part way, and paused uploads can't resume after it.
   const uploading =
     state.uploads.some((t) => ["queued", "uploading", "saving", "paused"].includes(t.status)) ||
@@ -84,6 +103,16 @@ function Drive({ preferences }: { preferences: Preferences }) {
       downloadBlocked={drive.canDownload}
       thumbnail={drive.thumbnail}
       media={media}
+      vault={{
+        status: state.vault.status,
+        setUp: drive.setUpVault,
+        unlock: drive.unlockVault,
+        lock: drive.lockVault,
+        changePassword: drive.changeVaultPassword,
+        upload: (files) => drive.uploadToVault(files.map(fromBrowserFile)),
+        moveIn: drive.moveToVault,
+        moveOut: drive.moveOutOfVault,
+      }}
       sharing={
         drive.canShare
           ? {

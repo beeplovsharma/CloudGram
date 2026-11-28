@@ -77,7 +77,7 @@ export function RightClickMenu({ items, children }: { items: (MenuEntry | null)[
   );
 }
 
-function Modal(props: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+export function Modal(props: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
   const root = useContext(ThemeRoot);
   return (
     <Dialog.Root open={props.open} onOpenChange={(open) => !open && props.onClose()}>

@@ -31,7 +31,7 @@ export function childFolders(
     if (child && !counts.has(child)) counts.set(child, 0);
   }
   for (const item of items) {
-    if (item.trashed || item.archived || item.shared) continue;
+    if (item.trashed || item.archived || item.shared || item.vault) continue;
     const child = childContaining(parent, item.folderPath);
     if (child) counts.set(child, (counts.get(child) ?? 0) + 1);
   }
@@ -53,8 +53,10 @@ export function listFiles(
   const inTrash = section === "trash";
   const inArchive = section === "archive";
   const inShared = section === "shared";
+  const inVault = section === "vault";
   const candidates = items.filter(
     (item) =>
+      Boolean(item.vault) === inVault &&
       Boolean(item.shared) === inShared &&
       Boolean(item.trashed) === inTrash &&
       (inTrash || Boolean(item.archived) === inArchive)
@@ -73,6 +75,7 @@ export function listFiles(
     case "recent":
       return candidates.sort(newestFirst).slice(0, RECENT_LIMIT);
     case "archive":
+    case "vault":
       return candidates.sort(newestFirst);
     case "trash":
       return candidates.sort(newestTrashedFirst);
@@ -84,7 +87,8 @@ export function listFiles(
 /** Everything stored, including trash, which still occupies the channel. */
 export function totalBytes(items: readonly DriveItem[]): number {
   // Files shared with the user live in other people's chats.
-  return items.reduce((sum, item) => sum + (item.shared ? 0 : item.size), 0);
+  // Shared files live in other people's chats; the vault keeps even its size private.
+  return items.reduce((sum, item) => sum + (item.shared || item.vault ? 0 : item.size), 0);
 }
 
 /** In the order they're shown, which never changes, so each keeps its colour. */
@@ -174,7 +178,7 @@ export function canOpen(item: Pick<DriveItem, "name" | "type" | "parts">): boole
 export function storageByKind(items: readonly DriveItem[]): { kind: FileKind; bytes: number }[] {
   const totals = new Map<FileKind, number>();
   for (const item of items) {
-    if (!item.shared) totals.set(fileKind(item), (totals.get(fileKind(item)) ?? 0) + item.size);
+    if (!item.shared && !item.vault) totals.set(fileKind(item), (totals.get(fileKind(item)) ?? 0) + item.size);
   }
   return FILE_KINDS.filter((kind) => (totals.get(kind) ?? 0) > 0).map((kind) => ({ kind, bytes: totals.get(kind)! }));
 }

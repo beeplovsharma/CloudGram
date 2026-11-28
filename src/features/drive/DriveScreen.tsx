@@ -9,6 +9,9 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  KeyRound,
+  LockKeyhole,
+  LockKeyholeOpen,
   LayoutGrid,
   List,
   Pencil,
@@ -41,6 +44,7 @@ import { FileGrid, FileTable, type PickKeys } from "./FileList";
 import {
   ConfirmDialog,
   FolderPickerDialog,
+  Modal,
   NameDialog,
   SendDialog,
   RightClickMenu,
@@ -53,6 +57,7 @@ import {
 } from "./menus";
 import { FolderCards } from "./FolderCards";
 import { MediaViewer } from "./MediaViewer";
+import { VaultGate, VaultPasswordForm } from "./VaultGate";
 import { sectionLabel } from "./sections";
 import { Sidebar } from "./Sidebar";
 import { TopBar, type NewMenuActions } from "./TopBar";
@@ -82,6 +87,20 @@ export interface DriveScreenProps {
   downloadBlocked?: (item: DriveItem) => string | null;
   /** A file's preview as JPEG bytes, or null when it has none. */
   thumbnail?: (item: DriveItem) => Promise<Uint8Array | null>;
+  /** The encrypted Vault. Leave out where there isn't one. */
+  vault?: {
+    status: "none" | "locked" | "unlocked";
+    setUp: (password: string) => Promise<void>;
+    unlock: (password: string) => Promise<void>;
+    lock: () => void;
+    changePassword: (current: string, next: string) => Promise<void>;
+    /** Encrypts files from the device into the Vault. */
+    upload: (files: File[]) => Promise<void>;
+    /** Encrypts drive files into the Vault, deleting the originals after. */
+    moveIn: (ids: string[]) => Promise<void>;
+    /** Decrypts Vault files into `folder`, deleting the encrypted copies after. */
+    moveOut: (ids: string[], folder: string) => Promise<void>;
+  };
   /** Sending files to Telegram chats, and files others sent from CloudGram. */
   sharing?: {
     recent: () => Promise<ChatTarget[]>;
@@ -168,7 +187,8 @@ const VIEWS = [
 
 export function DriveScreen(props: DriveScreenProps) {
   const { items, folderPaths, pinned, storage, newMenu: menu = {} } = props;
-  const { onUpload, uploads = [], uploadActions, loadState } = props;
+  const { onUpload: onUploadToDrive, uploads = [], uploadActions, loadState } = props;
+  const { vault } = props;
   const { downloads = [], onDownload, onDownloadMany, downloadBlocked, thumbnail, media, sharing } = props;
   const { fileActions, onRefresh } = props;
   const { transfer = null, uploadSpeed = { choice: "auto", active: "standard" }, onUploadSpeedChange } = props;
@@ -188,6 +208,18 @@ export function DriveScreen(props: DriveScreenProps) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirming, setConfirming] = useState<ConfirmRequest | null>(null);
   const [sending, setSending] = useState<SendRequest | null>(null);
+  /** Asking for the Vault password (or to set one up), then doing what needed it. */
+  const [vaultPrompt, setVaultPrompt] = useState<{ then: () => void } | null>(null);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const inVault = section === "vault";
+  const vaultOpen = vault?.status === "unlocked";
+  /** Uploads go into the Vault while it's open on screen, and nowhere while it's closed. */
+  const onUpload =
+    inVault
+      ? vaultOpen
+        ? (files: File[]) => void vault.upload(files).catch(reportError)
+        : undefined
+      : onUploadToDrive;
   const [dropOver, setDropOver] = useState<string | null>(null);
   const [viewing, setViewing] = useState<DriveItem | null>(null);
   /** Selected files, by id. */
@@ -251,6 +283,76 @@ export function DriveScreen(props: DriveScreenProps) {
     return () => clearTimeout(timer);
   }, [notice]);
 
+  const reportError = (error: unknown) =>
+    setNotice({ text: error instanceof Error ? error.message : "Something went wrong.", error: true });
+
+  /** Does `action` once the Vault is open: right away, or after asking for its password. */
+  const withVault = (action: () => void) => {
+    if (!vault) return;
+    if (vault.status === "unlocked") action();
+    else setVaultPrompt({ then: action });
+  };
+
+  /** Encrypts files into the Vault (asking for its password first if need be). */
+  const moveIntoVault = (chosen: DriveItem[]) =>
+    withVault(() => {
+      const ids = chosen.map((file) => file.id);
+      const what = chosen.length === 1 ? `“${chosen[0].name}”` : `${chosen.length} files`;
+      clearSelection();
+      vault!
+        .moveIn(ids)
+        .then(() => setNotice({ text: `Moving ${what} into the Vault…`, error: false }), reportError);
+    });
+
+  const vaultEntry = (chosen: DriveItem[]): MenuEntry[] =>
+    vault && chosen.every((file) => !file.shared && !file.vault && file.parts?.length)
+      ? [{ label: "Move to Vault", icon: <LockKeyhole className="size-4" />, onSelect: () => moveIntoVault(chosen) }]
+      : [];
+
+  /** What can be done to Vault files: open, save, rename, take out, or delete. */
+  const vaultFileEntries = (chosen: DriveItem[]): MenuEntry[] => {
+    if (!vault) return [];
+    const ids = chosen.map((file) => file.id);
+    const what = chosen.length === 1 ? `“${chosen[0].name}”` : `${chosen.length} files`;
+    return [
+      {
+        label: "Move out of Vault",
+        icon: <LockKeyholeOpen className="size-4" />,
+        onSelect: () =>
+          setPicking({
+            title: `Move ${what} out of the Vault to…`,
+            confirmLabel: "Decrypt here",
+            from: "",
+            initial: ROOT,
+            onPick: async (target) => {
+              await vault.moveOut(ids, target);
+              clearSelection();
+              setNotice({ text: `Decrypting ${what} into ${label(target)}…`, error: false });
+            },
+          }),
+      },
+      ...(fileActions
+        ? [
+            {
+              label: "Delete forever",
+              icon: <Trash2 className="size-4" />,
+              onSelect: () =>
+                setConfirming({
+                  title: "Delete forever?",
+                  message: `${what} will be deleted from your Telegram channel. This can’t be undone.`,
+                  confirmLabel: "Delete forever",
+                  danger: true,
+                  onConfirm: async () => {
+                    await fileActions.onDeleteForever(ids);
+                    clearSelection();
+                  },
+                }),
+            },
+          ]
+        : []),
+    ];
+  };
+
   /** Runs an action started without a dialog, such as a drop, and reports how it went. */
   const report = (action: Promise<unknown>, done: string, undo?: () => Promise<unknown>) =>
     action.then(
@@ -304,6 +406,11 @@ export function DriveScreen(props: DriveScreenProps) {
   const openFile = media ? (file: DriveItem) => canOpen(file) && setViewing(file) : undefined;
   /** What the viewer steps through: the openable files in view, in order. */
   const viewable = useMemo(() => (media ? files.filter(canOpen) : []), [media, files]);
+
+  // Locking the Vault closes any of its files on screen.
+  useEffect(() => {
+    if (!vaultOpen && viewing?.vault) setViewing(null);
+  }, [vaultOpen, viewing]);
 
   // A selection belongs to one place; moving elsewhere clears it.
   useEffect(() => {
@@ -408,6 +515,18 @@ export function DriveScreen(props: DriveScreenProps) {
       void report(action, text, undo);
     };
     const entries: MenuEntry[] = [];
+    if (chosen.some((file) => file.vault)) {
+      const download: MenuEntry[] = onDownloadMany
+        ? [
+            {
+              label: "Download",
+              icon: <Download className="size-4" />,
+              onSelect: () => void onDownloadMany(ids).catch(reportError),
+            },
+          ]
+        : [];
+      return [...download, ...vaultFileEntries(chosen)];
+    }
     // Files shared with the user can't be moved or trashed: they live in someone else's chat.
     if (chosen.some((file) => file.shared)) {
       if (onDownloadMany) {
@@ -474,7 +593,7 @@ export function DriveScreen(props: DriveScreenProps) {
           },
         }),
     });
-    entries.push(starEntry(chosen));
+    entries.push(starEntry(chosen), ...vaultEntry(chosen));
     entries.push(
       chosen.every((file) => file.archived)
         ? {
@@ -585,6 +704,31 @@ export function DriveScreen(props: DriveScreenProps) {
 
   const fileMenu = (file: DriveItem): (MenuEntry | null)[] => {
     if (selected.has(file.id) && selectedFiles.length > 1) return bulkEntries(selectedFiles);
+    if (file.vault) {
+      const rename: MenuEntry[] = fileActions
+        ? [
+            {
+              label: "Rename",
+              icon: <Pencil className="size-4" />,
+              onSelect: () =>
+                setNaming({
+                  title: "Rename",
+                  initial: file.name,
+                  confirmLabel: "Rename",
+                  keepExtension: true,
+                  onSubmit: (name) => fileActions.onRename(file.id, name),
+                }),
+            },
+          ]
+        : [];
+      return [
+        ...(openFile && canOpen(file) ? [{ label: "Open", icon: <Play className="size-4" />, onSelect: () => openFile(file) }] : []),
+        ...(onDownload ? [{ label: "Download", icon: <Download className="size-4" />, onSelect: () => startDownload(file.id) }] : []),
+        ...rename,
+        null,
+        ...vaultFileEntries([file]),
+      ];
+    }
     const blocked = onDownload ? (downloadBlocked?.(file) ?? null) : "Downloads aren’t available here.";
     const download: MenuEntry = {
       label: "Download",
@@ -692,6 +836,7 @@ export function DriveScreen(props: DriveScreenProps) {
       },
       null,
       archiveEntry,
+      ...vaultEntry([file]),
       trashEntry,
     ];
   };
@@ -877,6 +1022,8 @@ export function DriveScreen(props: DriveScreenProps) {
             : "Nothing shared with you yet. Files people send you from CloudGram show up here."
       : section === "trash"
         ? "Trash is empty."
+        : section === "vault"
+        ? "Your Vault is empty. Upload files here, or choose Move to Vault on any file."
         : section === "archive"
         ? "No archived files. Archive files to keep them out of the way without deleting them."
         : section === "starred"
@@ -991,6 +1138,27 @@ export function DriveScreen(props: DriveScreenProps) {
               )}
             </h1>
 
+            {inVault && vaultOpen && selectedFiles.length === 0 && (
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  title="Change Vault password"
+                  aria-label="Change Vault password"
+                  onClick={() => setChangingPassword(true)}
+                  className="grid size-11 place-items-center rounded-full text-(--cg-muted) hover:bg-(--cg-hover) hover:text-(--cg-text)"
+                >
+                  <KeyRound className="size-[18px]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={vault.lock}
+                  className="flex h-11 items-center gap-2 rounded-full px-4 text-sm font-semibold text-(--cg-accent-text) hover:bg-(--cg-hover)"
+                >
+                  <LockKeyhole className="size-4" />
+                  Lock
+                </button>
+              </div>
+            )}
             {section === "trash" && !searching && files.length > 0 && fileActions && selectedFiles.length === 0 && (
               <button
                 type="button"
@@ -1032,6 +1200,10 @@ export function DriveScreen(props: DriveScreenProps) {
             animate={{ opacity: 1, y: 0 }}
             transition={GLIDE}
           >
+          {inVault && vault && !vaultOpen ? (
+            <VaultGate key={vault.status} mode={vault.status === "none" ? "none" : "locked"} onSetUp={vault.setUp} onUnlock={vault.unlock} />
+          ) : (
+          <>
           {folders.length > 0 && (
             <section aria-label="Folders">
               <h2 className={LABEL}>Folders</h2>
@@ -1077,7 +1249,7 @@ export function DriveScreen(props: DriveScreenProps) {
                     anchor.current = file.id;
                     setSelected(new Set([file.id]));
                   },
-                  ...(fileActions && !file.trashed && !file.shared && finePointer
+                  ...(fileActions && !file.trashed && !file.shared && !file.vault && finePointer
                     ? {
                         draggable: true,
                         // Dragging a selected file takes the whole selection along.
@@ -1104,6 +1276,8 @@ export function DriveScreen(props: DriveScreenProps) {
               </p>
             )}
           </section>
+          </>
+          )}
           </m.div>
         </main>
         </RightClickMenu>
@@ -1128,6 +1302,37 @@ export function DriveScreen(props: DriveScreenProps) {
           <NameDialog request={naming} onClose={() => setNaming(null)} />
           <ConfirmDialog request={confirming} onClose={() => setConfirming(null)} />
           <SendDialog request={sending} onClose={() => setSending(null)} />
+          {vault && (
+            <>
+              <Modal open={vaultPrompt !== null} onClose={() => setVaultPrompt(null)} title="Vault">
+                <VaultGate
+                  bare
+                  mode={vault.status === "none" ? "none" : "locked"}
+                  onSetUp={async (password) => {
+                    await vault.setUp(password);
+                    const then = vaultPrompt?.then;
+                    setVaultPrompt(null);
+                    then?.();
+                  }}
+                  onUnlock={async (password) => {
+                    await vault.unlock(password);
+                    const then = vaultPrompt?.then;
+                    setVaultPrompt(null);
+                    then?.();
+                  }}
+                />
+              </Modal>
+              <Modal open={changingPassword} onClose={() => setChangingPassword(false)} title="Change Vault password">
+                <VaultPasswordForm
+                  onChange={vault.changePassword}
+                  onDone={() => {
+                    setChangingPassword(false);
+                    setNotice({ text: "Vault password changed", error: false });
+                  }}
+                />
+              </Modal>
+            </>
+          )}
           <FolderPickerDialog pick={picking} folders={allFolders} onClose={() => setPicking(null)} />
         </>
       )}

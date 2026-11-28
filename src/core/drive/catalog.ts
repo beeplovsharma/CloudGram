@@ -11,11 +11,17 @@
  *   cloudgram/1 {"op":"mkdir","path":"/Work/New","at":…}
  *   cloudgram/1 {"op":"mvdir","path":"/Work/New","to":"/Archive/Old","at":…}
  *   cloudgram/1 {"op":"rmdir","path":"/Work/Old","at":…}
+ *   cloudgram/1 {"op":"vault","salt":…,"rounds":…,"iv":…,"key":…,"at":…}
+ *   cloudgram/1 {"op":"vadd","id":"…","sealed":{"iv":…,"data":…},"at":…,"parts":[…]}
+ *   cloudgram/1 {"op":"vset","id":"…","sealed":{…},"at":…}
  *   cloudgram/1 {"op":"trash","ids":["…","…"],"at":…} and likewise restore,
  *               archive, unarchive, star, unstar and delete
  *
  * mvdir renames or moves a folder with everything in it, in one entry.
  * A copy names the same messages as its source, so nothing is uploaded again.
+ * Vault entries hold only what's encrypted (vaultCrypto.ts): `vault` the
+ * password-wrapped vault key, the latest one counting; `vadd` a vault file's
+ * sealed details and its parts; `vset` new sealed details, as for a rename.
  * Trash and archive only flag files; delete removes them from the catalog,
  * and their messages are deleted once no other file (a copy) still uses them.
  * Entries about a file the catalog doesn't have are skipped, and so are
@@ -23,6 +29,7 @@
  */
 import type { LogEntry } from "../ports/channelLog";
 import type { DriveItem, StoredPart } from "./types";
+import type { Sealed, VaultSetup } from "./vaultCrypto";
 
 export const ENTRY_PREFIX = "cloudgram/1 ";
 
@@ -87,6 +94,36 @@ export interface RemoveFolderEntry {
   at: number;
 }
 
+/** Sets up the vault, or changes its password: the vault key, wrapped. */
+export interface VaultEntry extends VaultSetup {
+  op: "vault";
+  at: number;
+}
+
+/** A file in the vault: everything but its stored parts is sealed. */
+export interface VaultAddEntry {
+  op: "vadd";
+  id: string;
+  sealed: Sealed;
+  at: number;
+  parts: StoredPart[];
+}
+
+/** New sealed details for a vault file, such as after renaming it. */
+export interface VaultSetEntry {
+  op: "vset";
+  id: string;
+  sealed: Sealed;
+  at: number;
+}
+
+/** A vault file as the catalog keeps it: nothing readable without the vault key. */
+export interface VaultRecord {
+  id: string;
+  sealed: Sealed;
+  parts: StoredPart[];
+}
+
 export type BulkOp = "trash" | "restore" | "archive" | "unarchive" | "star" | "unstar" | "delete";
 
 /** Changes several files at once. */
@@ -108,6 +145,9 @@ export type CatalogEntry =
   | MakeFolderEntry
   | MoveFolderEntry
   | RemoveFolderEntry
+  | VaultEntry
+  | VaultAddEntry
+  | VaultSetEntry
   | BulkEntry;
 
 /** Whether `path` is `folder` or inside it. */
@@ -127,6 +167,10 @@ export const MAX_NAME_LENGTH = 255;
 export const MAX_ENTRY_LENGTH = 4096;
 
 export function encodeEntry(entry: CatalogEntry): string {
+  if (entry.op === "vadd") {
+    const { op, id, sealed, at, parts } = entry;
+    return ENTRY_PREFIX + JSON.stringify({ op, id, sealed, at, parts: parts.map((p) => ({ msg: p.messageId, size: p.size })) });
+  }
   if (entry.op !== "add") return ENTRY_PREFIX + JSON.stringify(entry);
   const { op, id, name, size, type, folder, at, parts } = entry;
   const wire = { op, id, name, size, type, folder, at, parts: parts.map((p) => ({ msg: p.messageId, size: p.size })) };
@@ -158,6 +202,17 @@ function decodeParts(value: unknown, size: number): StoredPart[] | null {
   return parts.reduce((sum, p) => sum + p.size, 0) === size ? parts : null;
 }
 
+/** A vault file's parts: their sizes are encrypted sizes, checked when it's unlocked. */
+function decodeVaultParts(value: unknown): StoredPart[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const parts: StoredPart[] = [];
+  for (const part of value) {
+    if (!isCount(part?.msg) || part.msg === 0 || !isCount(part?.size) || part.size === 0) return null;
+    parts.push({ messageId: part.msg, size: part.size });
+  }
+  return parts;
+}
+
 /** The entry in a log message, or null for any other message. */
 export function decodeEntry(text: string): CatalogEntry | null {
   if (!text.startsWith(ENTRY_PREFIX)) return null;
@@ -169,6 +224,19 @@ export function decodeEntry(text: string): CatalogEntry | null {
   }
   const { op, id, name, size, type, folder, at } = raw ?? {};
   if (op === "mkdir") return isFolder(raw.path) && raw.path !== "/" && isCount(at) ? { op, path: raw.path, at } : null;
+  if (op === "vault") {
+    const { salt, rounds, iv, key } = raw;
+    const ok = [salt, iv, key].every((v) => isText(v, 512) && v !== "") && isCount(rounds) && Number(rounds) > 0 && isCount(at);
+    return ok ? { op, salt: salt as string, rounds: rounds as number, iv: iv as string, key: key as string, at: at as number } : null;
+  }
+  if (op === "vadd" || op === "vset") {
+    const sealed = raw.sealed as Record<string, unknown> | undefined;
+    if (!isId(id) || !isCount(at) || !isText(sealed?.iv, 64) || !isText(sealed?.data, 4096)) return null;
+    const box = { iv: sealed.iv as string, data: sealed.data as string };
+    if (op === "vset") return { op, id, sealed: box, at };
+    const parts = decodeVaultParts(raw.parts);
+    return parts ? { op, id, sealed: box, at, parts } : null;
+  }
   if (op === "rmdir") return isFolder(raw.path) && raw.path !== "/" && isCount(at) ? { op, path: raw.path, at } : null;
   if (op === "mvdir") {
     const { path, to } = raw;
@@ -222,11 +290,30 @@ export class Catalog {
    * skips them: not every entry gives the same result applied twice.
    */
   private readonly own = new Set<number>();
+  /** The vault's wrapped key, once set up. */
+  vault: VaultSetup | null = null;
+  /** Vault files, sealed. */
+  private readonly vaultById = new Map<string, VaultRecord>();
   /** Newest log message read, to read only what follows next time. */
   lastMessageId = 0;
 
   apply(entry: CatalogEntry): void {
     if ("ids" in entry) return this.applyBulk(entry);
+    switch (entry.op) {
+      case "vault": {
+        const { op: _op, at: _at, ...setup } = entry;
+        this.vault = setup;
+        return;
+      }
+      case "vadd":
+        if (!this.vaultById.has(entry.id)) this.vaultById.set(entry.id, { id: entry.id, sealed: entry.sealed, parts: entry.parts });
+        return;
+      case "vset": {
+        const record = this.vaultById.get(entry.id);
+        if (record) this.vaultById.set(entry.id, { ...record, sealed: entry.sealed });
+        return;
+      }
+    }
     const item = "id" in entry ? this.byId.get(entry.id) : undefined;
     switch (entry.op) {
       case "add":
@@ -272,6 +359,8 @@ export class Catalog {
 
   private applyBulk({ op, ids, at }: BulkEntry): void {
     for (const id of ids) {
+      // Deleting covers vault files too; the other operations are for drive files.
+      if (op === "delete") this.vaultById.delete(id);
       const item = this.byId.get(id);
       if (!item) continue;
       switch (op) {
@@ -342,6 +431,11 @@ export class Catalog {
     if (this.own.delete(log.messageId)) return;
     const entry = decodeEntry(log.text);
     if (entry) this.apply(entry);
+  }
+
+  /** Vault files, still sealed. */
+  get vaultRecords(): VaultRecord[] {
+    return [...this.vaultById.values()];
   }
 
   get items(): DriveItem[] {

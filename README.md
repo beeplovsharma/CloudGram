@@ -65,6 +65,23 @@ account sees the same drive.
   `star` entry, Remove a `unstar`, batched like trash; starred files show a
   gold star and are listed under Starred. Copies start unstarred, and starring
   can be undone from the notice.
+- **Vault:** files encrypted on the device before they reach Telegram
+  (`src/core/drive/vaultCrypto.ts`, Web Crypto only). The password, stretched
+  with PBKDF2-SHA256 (600,000 rounds), unwraps a random vault key; the vault
+  key seals each file's details (name, type, size, its own random key); each
+  file key encrypts the file with AES-256-GCM in chunks that come out at
+  512 KB, the nonce being the chunk index and the last chunk marked, so a file
+  can't be reordered or cut short unnoticed. Telegram sees only ciphertext
+  named `vault-<id>.bin`, with no thumbnail; the catalog holds only sealed
+  details (`vault`, `vadd`, `vset` entries). Changing the password re-wraps
+  the vault key and nothing else. **A forgotten password can't be reset: the
+  files are gone.** Moving a file in or out stores it again, encrypted or
+  decrypted, through the upload queue (so it can pause and resume), and
+  deletes the original only once the copy is saved. Vault files open, play
+  and download decrypted on the fly. The vault locks after 5 minutes without
+  a click, tap, key or scroll, or on Lock; locking forgets the keys and clears
+  vault names from the screen, transfers included. Vault files stay out of
+  My Drive, search and the storage totals.
 - **Folders** are paths, not stored objects, so trashing or archiving one
   acts on every file in it, at any depth, then removes the folder with an
   `rmdir` entry (which forgets folders made with New folder). Restoring the

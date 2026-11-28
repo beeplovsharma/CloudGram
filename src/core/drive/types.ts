@@ -12,6 +12,8 @@ export interface DriveItem {
   owner?: string;
   /** Sent to the user by someone else; lives in their chat, not the drive. */
   shared?: boolean;
+  /** Encrypted in the vault; listed only while it's unlocked. */
+  vault?: boolean;
   starred?: boolean;
   trashed?: boolean;
   /** When it went to the trash, epoch milliseconds. */
@@ -39,7 +41,7 @@ export interface FolderSummary {
   fileCount: number;
 }
 
-export type Section = "my-files" | "shared" | "recent" | "starred" | "archive" | "trash";
+export type Section = "my-files" | "shared" | "recent" | "starred" | "vault" | "archive" | "trash";
 
 export interface ListingRequest {
   section: Section;
