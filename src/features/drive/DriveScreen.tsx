@@ -12,6 +12,8 @@ import {
   RefreshCw,
   Upload,
 } from "lucide-react";
+import { AnimatePresence } from "motion/react";
+import * as m from "motion/react-m";
 import { isWithin } from "@/core/drive/catalog";
 import { parentOf, type UploadTask } from "@/core/drive/controller";
 import type { SpeedChoice } from "@/core/drive/autoSpeed";
@@ -40,6 +42,8 @@ import { sectionLabel } from "./sections";
 import { Sidebar } from "./Sidebar";
 import { TopBar, type NewMenuActions } from "./TopBar";
 import { UploadPanel, type UploadActions } from "./UploadPanel";
+import { GLIDE, POP } from "../motion";
+import { SlidingPill } from "../SlidingPill";
 
 export interface DriveScreenProps {
   items: DriveItem[];
@@ -70,7 +74,8 @@ export interface DriveScreenProps {
   /** Shown instead of the file list while the catalog loads or fails to. */
   loadState?: { status: "loading" | "error"; message: string; onRetry?: () => void };
   theme: Theme;
-  onThemeChange: (theme: Theme) => void;
+  /** `origin` is the point the change was made from, for the theme reveal. */
+  onThemeChange: (theme: Theme, origin?: { x: number; y: number }) => void;
   view: ViewMode;
   onViewChange: (view: ViewMode) => void;
   onLogout?: () => void;
@@ -104,6 +109,7 @@ export function DriveScreen(props: DriveScreenProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const viewToggle = useRef<HTMLDivElement>(null);
   const [themeRoot, setThemeRoot] = useState<HTMLElement | null>(null);
   const [naming, setNaming] = useState<NameRequest | null>(null);
   const [picking, setPicking] = useState<FolderPick | null>(null);
@@ -411,7 +417,7 @@ export function DriveScreen(props: DriveScreenProps) {
           query={query}
           onQuery={setQuery}
           dark={dark}
-          onToggleTheme={() => onThemeChange(dark ? "light" : "dark")}
+          onToggleTheme={(origin) => onThemeChange(dark ? "light" : "dark", origin)}
           onOpenMenu={() => setMenuOpen(true)}
           newMenu={newMenu}
         />
@@ -448,7 +454,8 @@ export function DriveScreen(props: DriveScreenProps) {
               )}
             </h1>
 
-            <div role="group" aria-label="View" className="cg-panel flex h-11 shrink-0 items-center gap-0.5 rounded-full p-[3px]">
+            <div ref={viewToggle} role="group" aria-label="View" className="cg-panel relative flex h-11 shrink-0 items-center gap-0.5 rounded-full p-[3px]">
+              <SlidingPill container={viewToggle} selector='[aria-pressed="true"]' watch={[view]} className="rounded-full bg-(--cg-field)" />
               {VIEWS.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -456,7 +463,7 @@ export function DriveScreen(props: DriveScreenProps) {
                   aria-label={label}
                   aria-pressed={view === id}
                   onClick={() => onViewChange(id)}
-                  className={`grid h-9 w-10 place-items-center rounded-full ${view === id ? "bg-(--cg-field)" : "text-(--cg-muted) hover:bg-(--cg-hover)"}`}
+                  className={`relative grid h-9 w-10 place-items-center rounded-full transition-colors duration-200 ${view === id ? "" : "text-(--cg-muted) hover:text-(--cg-text)"}`}
                 >
                   <Icon className="size-[17px]" strokeWidth={1.8} />
                 </button>
@@ -464,6 +471,13 @@ export function DriveScreen(props: DriveScreenProps) {
             </div>
           </div>
 
+          {/* Each folder or section opened fades in; keyed so only a change of place animates. */}
+          <m.div
+            key={`${section}:${browsing ? folder : ""}:${searching}`}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={GLIDE}
+          >
           {folders.length > 0 && (
             <section aria-label="Folders">
               <h2 className={LABEL}>Folders</h2>
@@ -517,6 +531,7 @@ export function DriveScreen(props: DriveScreenProps) {
               </p>
             )}
           </section>
+          </m.div>
         </main>
         </RightClickMenu>
       </div>
@@ -541,14 +556,21 @@ export function DriveScreen(props: DriveScreenProps) {
           <FolderPickerDialog pick={picking} folders={allFolders} onClose={() => setPicking(null)} />
         </>
       )}
-      {notice && (
-        <p
-          role={notice.error ? "alert" : "status"}
-          className={`cg-panel cg-menu fixed bottom-4 left-1/2 z-40 max-w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 rounded-full px-5 py-2.5 text-sm ${notice.error ? "text-(--cg-danger)" : ""}`}
-        >
-          {notice.text}
-        </p>
-      )}
+      <AnimatePresence>
+        {notice && (
+          <m.p
+            key={notice.text}
+            role={notice.error ? "alert" : "status"}
+            className={`cg-panel cg-menu fixed bottom-4 left-1/2 z-40 max-w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 rounded-full px-5 py-2.5 text-sm ${notice.error ? "text-(--cg-danger)" : ""}`}
+            initial={{ opacity: 0, y: 16, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.97 }}
+            transition={POP}
+          >
+            {notice.text}
+          </m.p>
+        )}
+      </AnimatePresence>
       {uploadActions && (
         <UploadPanel
           uploads={uploads}

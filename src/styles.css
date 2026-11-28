@@ -26,3 +26,10 @@ button:not(:disabled) {
   background: rgb(125 140 165 / 0.35);
   border-radius: 999px;
 }
+
+/* Theme switch: the new theme is revealed by a circle drawn in script (preferences.ts). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}

@@ -1,5 +1,8 @@
 import { FolderPlus, Menu, Moon, Plus, Search, Sun, Upload } from "lucide-react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { AnimatePresence } from "motion/react";
+import * as m from "motion/react-m";
+import { POP } from "../motion";
 
 /** An action left undefined is shown disabled. */
 export interface NewMenuActions {
@@ -12,7 +15,8 @@ interface TopBarProps {
   query: string;
   onQuery: (query: string) => void;
   dark: boolean;
-  onToggleTheme: () => void;
+  /** `origin` is the centre of the toggle, where the new theme spreads from. */
+  onToggleTheme: (origin: { x: number; y: number }) => void;
   onOpenMenu: () => void;
   newMenu: NewMenuActions;
 }
@@ -46,10 +50,25 @@ export function TopBar({ query, onQuery, dark, onToggleTheme, onOpenMenu, newMen
       <button
         type="button"
         aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
-        onClick={onToggleTheme}
+        onClick={(event) => {
+          const box = event.currentTarget.getBoundingClientRect();
+          onToggleTheme({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
+        }}
         className={`${ROUND} ml-auto`}
       >
-        <ThemeIcon className="size-[18px]" />
+        {/* The icons turn into each other, sharing one grid cell. */}
+        <AnimatePresence initial={false}>
+          <m.span
+            key={dark ? "sun" : "moon"}
+            className="[grid-area:1/1]"
+            initial={{ rotate: -90, scale: 0, opacity: 0 }}
+            animate={{ rotate: 0, scale: 1, opacity: 1 }}
+            exit={{ rotate: 90, scale: 0, opacity: 0 }}
+            transition={POP}
+          >
+            <ThemeIcon className="size-[18px]" />
+          </m.span>
+        </AnimatePresence>
       </button>
 
       <DropdownMenu.Root>

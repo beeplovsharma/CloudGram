@@ -1,4 +1,6 @@
+import { useRef } from "react";
 import { Cloud, LogOut } from "lucide-react";
+import { SlidingPill } from "../SlidingPill";
 import type { PinnedFolder, Section, StorageUsage } from "@/core/drive/types";
 import { formatSize } from "@/core/drive/view";
 import { SECTIONS } from "./sections";
@@ -14,14 +16,17 @@ interface SidebarProps {
   className?: string;
 }
 
-const ITEM = "flex h-10 w-full shrink-0 items-center rounded-full text-left text-sm font-medium";
+// Relative, so items draw above the sliding pill that marks the active one.
+const ITEM =
+  "relative flex h-10 w-full shrink-0 items-center rounded-full text-left text-sm font-medium transition-colors duration-200";
 const IDLE = "hover:bg-(--cg-hover)";
-const ACTIVE = "bg-(--cg-nav-active) font-semibold text-(--cg-accent-text)";
+const ACTIVE = "font-semibold text-(--cg-accent-text)";
 
 export function Sidebar(props: SidebarProps) {
   const { section, folder, pinned, storage, onSection, onFolder, onLogout, className = "" } = props;
   const pinnedOpen = section === "my-files" && pinned.some((p) => p.path === folder);
   const used = formatSize(storage.usedBytes);
+  const list = useRef<HTMLDivElement>(null);
 
   return (
     <aside
@@ -34,7 +39,14 @@ export function Sidebar(props: SidebarProps) {
         <span className="text-[17px] font-bold tracking-tight">CloudGram</span>
       </div>
 
-      <div className="mt-[21px] min-h-0 flex-1 overflow-y-auto">
+      <div ref={list} className="relative mt-[21px] min-h-0 flex-1 overflow-y-auto">
+        {/* The active item's background, gliding between items. */}
+        <SlidingPill
+          container={list}
+          selector='[aria-current="page"]'
+          watch={[section, folder, pinned]}
+          className="rounded-full bg-(--cg-nav-active)"
+        />
         <nav aria-label="Drive" className="flex flex-col gap-0.5">
           {SECTIONS.map(({ id, label, icon: Icon }) => {
             const active = section === id && !pinnedOpen;

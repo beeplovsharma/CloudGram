@@ -1,5 +1,9 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Cloud, Loader2 } from "lucide-react";
+import { AnimatePresence } from "motion/react";
+import * as m from "motion/react-m";
+import { GLIDE, RISE } from "../motion";
+import { CodeInput } from "./CodeInput";
 import "../drive/theme.css";
 import type { AuthState } from "@/core/auth/controller";
 import type { SentCode } from "@/core/ports/telegramAuth";
@@ -221,19 +225,33 @@ function Step({ state, actions }: Omit<LoginScreenProps, "notice">) {
             {sentCode?.delivery === "email" && ` (${sentCode.emailPattern}).`}
             <span className="mt-1 block font-semibold text-(--cg-text)">{phone}</span>
           </Heading>
-          <FieldForm
-            label="Login code"
-            submit="Continue"
-            busy={busy}
-            onSubmit={actions.submitCode}
-            input={{
-              inputMode: "numeric",
-              autoComplete: "one-time-code",
-              maxLength: sentCode?.length || undefined,
-              placeholder: "Code",
-              className: "text-center tracking-[0.35em]",
-            }}
-          />
+          {/* Boxes need the code's length; without it, a plain field. */}
+          {sentCode?.length && sentCode.length <= 8 ? (
+            <>
+              <CodeInput length={sentCode.length} busy={busy} error={state.error} onComplete={actions.submitCode} />
+              <p role="status" className="flex h-5 items-center justify-center gap-2 text-xs text-(--cg-muted)">
+                {busy && (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                    Checking…
+                  </>
+                )}
+              </p>
+            </>
+          ) : (
+            <FieldForm
+              label="Login code"
+              submit="Continue"
+              busy={busy}
+              onSubmit={actions.submitCode}
+              input={{
+                inputMode: "numeric",
+                autoComplete: "one-time-code",
+                placeholder: "Code",
+                className: "text-center tracking-[0.35em]",
+              }}
+            />
+          )}
           <button type="button" disabled={busy} onClick={actions.backToPhone} className={SECONDARY}>
             Change number
           </button>
@@ -328,14 +346,26 @@ export function LoginScreen({ state, actions, notice }: LoginScreenProps) {
             <Cloud className="size-6" strokeWidth={2.2} aria-hidden />
           </span>
           {/* Keyed by step so each screen starts with an empty field. */}
-          <div key={state.step} className="space-y-4">
-            <Step state={state} actions={actions} />
-          </div>
-          {state.error && (
-            <p role="alert" className="text-center text-sm leading-6 text-(--cg-danger)">
-              {state.error}
-            </p>
-          )}
+          <AnimatePresence mode="wait" initial={false}>
+            <m.div key={state.step} className="space-y-4" {...RISE} transition={GLIDE}>
+              <Step state={state} actions={actions} />
+            </m.div>
+          </AnimatePresence>
+          <AnimatePresence initial={false}>
+            {state.error && (
+              <m.p
+                key="error"
+                role="alert"
+                className="text-center text-sm leading-6 text-(--cg-danger)"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={GLIDE}
+              >
+                {state.error}
+              </m.p>
+            )}
+          </AnimatePresence>
         </div>
         {notice && (
           <p className="rounded-2xl bg-(--cg-accent-soft) px-4 py-3 text-center text-xs leading-5 text-(--cg-accent-text)">

@@ -1,5 +1,8 @@
 import { Check, ChevronDown, Pause, Play, RotateCw, X } from "lucide-react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { AnimatePresence } from "motion/react";
+import * as m from "motion/react-m";
+import { FOLLOW, GLIDE, POP } from "../motion";
 import { SLOW_CHUNK_MS, type SpeedChoice } from "@/core/drive/autoSpeed";
 import type { UploadTask } from "@/core/drive/controller";
 import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
@@ -132,7 +135,13 @@ function statusText(task: UploadTask): string {
 
 function TaskButtons({ task, actions }: { task: UploadTask; actions: UploadActions }) {
   const { status, id, name } = task;
-  if (status === "done") return <Check aria-label="Uploaded" className="size-4 shrink-0 text-(--cg-accent-text)" />;
+  if (status === "done") {
+    return (
+      <m.span initial={{ scale: 0, rotate: -30 }} animate={{ scale: 1, rotate: 0 }} transition={POP} className="grid size-8 place-items-center">
+        <Check aria-label="Uploaded" className="size-4 shrink-0 text-(--cg-accent-text)" />
+      </m.span>
+    );
+  }
   if (status === "failed" || status === "cancelled") {
     return (
       <button type="button" aria-label={`Retry ${name}`} onClick={() => actions.onRetry(id)} className={ICON_BUTTON}>
@@ -160,9 +169,12 @@ function TaskButtons({ task, actions }: { task: UploadTask; actions: UploadActio
   );
 }
 
-/** Uploads in progress and recently finished, pinned to the corner. */
-export function UploadPanel({ uploads, transfer, speed, onSpeedChange, ...actions }: UploadPanelProps) {
-  if (uploads.length === 0) return null;
+/** Uploads in progress and recently finished, pinned to the corner. Slides in and out. */
+export function UploadPanel(props: UploadPanelProps) {
+  return <AnimatePresence>{props.uploads.length > 0 && <Panel key="uploads" {...props} />}</AnimatePresence>;
+}
+
+function Panel({ uploads, transfer, speed, onSpeedChange, ...actions }: UploadPanelProps) {
   const active = uploads.filter(isActive);
   const paused = uploads.filter((t) => t.status === "paused");
   const finished = uploads.length - active.length - paused.length;
@@ -180,9 +192,13 @@ export function UploadPanel({ uploads, transfer, speed, onSpeedChange, ...action
         : "Uploads";
 
   return (
-    <section
+    <m.section
       aria-label="Uploads"
       className="cg-panel cg-menu fixed right-4 bottom-4 z-30 flex max-h-[50dvh] w-[min(380px,calc(100vw-2rem))] flex-col rounded-[24px] p-2"
+      initial={{ opacity: 0, y: 24, scale: 0.97 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 16, scale: 0.98 }}
+      transition={GLIDE}
     >
       <header className="flex items-center gap-2 py-1 pr-1 pl-3">
         <h2 className="text-sm font-semibold">{title}</h2>
@@ -201,11 +217,20 @@ export function UploadPanel({ uploads, transfer, speed, onSpeedChange, ...action
         )}
       </header>
       <ul className="min-h-0 overflow-y-auto">
+        <AnimatePresence initial={false}>
         {uploads.map((task) => {
           const fraction = task.size > 0 ? task.sentBytes / task.size : 0;
           const showBar = task.status === "uploading" || task.status === "saving" || task.status === "paused";
           return (
-            <li key={task.id} className="rounded-2xl px-3 py-2">
+            <m.li
+              key={task.id}
+              className="overflow-hidden rounded-2xl"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={GLIDE}
+            >
+              <div className="px-3 py-2">
               <div className="flex items-center gap-1">
                 <div className="min-w-0 flex-1 pr-1">
                   <p className="truncate text-sm font-medium" title={task.name}>{task.name}</p>
@@ -227,16 +252,20 @@ export function UploadPanel({ uploads, transfer, speed, onSpeedChange, ...action
                   aria-valuenow={Math.round(fraction * 100)}
                   className="mt-2 h-1 overflow-hidden rounded-full bg-(--cg-field)"
                 >
-                  <div
-                    className={`h-full rounded-full transition-[width] ${task.status === "paused" ? "bg-(--cg-muted)" : "bg-(--cg-accent)"}`}
-                    style={{ width: `${fraction * 100}%` }}
+                  <m.div
+                    className={`h-full rounded-full transition-colors ${task.status === "paused" ? "bg-(--cg-muted)" : "bg-(--cg-accent)"}`}
+                    initial={false}
+                    animate={{ width: `${fraction * 100}%` }}
+                    transition={FOLLOW}
                   />
                 </div>
               )}
-            </li>
+              </div>
+            </m.li>
           );
         })}
+        </AnimatePresence>
       </ul>
-    </section>
+    </m.section>
   );
 }
