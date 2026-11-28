@@ -20,6 +20,8 @@ export interface DriveItem {
   trashed?: boolean;
   /** When it went to the trash, epoch milliseconds. */
   trashedAt?: number;
+  /** The trashed folder it went to the trash with, by id: Trash lists it under that folder. */
+  trashedDir?: string;
   /** Kept out of My Drive, Recent and search, but not deleted. */
   archived?: boolean;
   /** MIME type, or "" when unknown. */
@@ -33,6 +35,20 @@ export interface DriveItem {
 /** One message in the storage channel holding part of a file. */
 export interface StoredPart {
   messageId: number;
+  size: number;
+}
+
+/** A folder in the trash, as it was trashed: its files are listed inside it, not on their own. */
+export interface TrashedFolder {
+  id: string;
+  /** Where it was, and goes back to. */
+  path: string;
+  name: string;
+  /** Epoch milliseconds. */
+  trashedAt: number;
+  /** Its files still in the trash, at any depth. */
+  fileCount: number;
+  /** Bytes. */
   size: number;
 }
 
@@ -50,6 +66,11 @@ export interface ListingRequest {
   /** Folder being browsed. Only used by "my-files". */
   folder: string;
   query: string;
+  /**
+   * The trashed folder open in Trash, by id: its files, at any depth. Without
+   * it, Trash lists files trashed on their own, beside their folders.
+   */
+  trashedDir?: string;
 }
 
 export interface PinnedFolder {

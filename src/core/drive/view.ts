@@ -48,7 +48,7 @@ const newestTrashedFirst = (a: DriveItem, b: DriveItem) => (b.trashedAt ?? 0) - 
  */
 export function listFiles(
   items: readonly DriveItem[],
-  { section, folder, query }: ListingRequest
+  { section, folder, query, trashedDir }: ListingRequest
 ): DriveItem[] {
   const inTrash = section === "trash";
   const inArchive = section === "archive";
@@ -78,7 +78,7 @@ export function listFiles(
     case "vault":
       return candidates.sort(newestFirst);
     case "trash":
-      return candidates.sort(newestTrashedFirst);
+      return candidates.filter((item) => item.trashedDir === trashedDir).sort(newestTrashedFirst);
     case "shared":
       return candidates.sort(newestFirst);
   }

@@ -89,6 +89,11 @@ account sees the same drive.
   files brings their folders back, since files keep their paths; Undo also
   brings back empty subfolders. A folder whose files are all trashed or
   archived no longer shows, and its name can be used again.
+  In Trash, a trashed folder shows as one folder, not as all its files: its
+  trash entries and its `rmdir` carry one id (`dir`, `trash`). Open it to see
+  its files, or Restore it (files and empty folders back where they were) or
+  Delete it forever; Empty trash takes folders too. Search in Trash still
+  finds files inside trashed folders.
 - **Selecting:** click a file to select it (media also opens), ⌘/Ctrl+click
   to add or remove one, Shift+click for a range, or drag on empty space to
   draw a box (it scrolls the list near the edges; hold ⌘, Ctrl or Shift to add

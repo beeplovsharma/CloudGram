@@ -46,7 +46,7 @@ import {
   type Sealed,
   type VaultDetails,
 } from "./vaultCrypto";
-import type { DriveItem, StoredPart } from "./types";
+import type { DriveItem, StoredPart, TrashedFolder } from "./types";
 
 export type UploadStatus =
   | "queued"
@@ -94,6 +94,8 @@ export interface DriveState {
   items: DriveItem[];
   /** Folders made explicitly, so empty ones show. Others are implied by files. */
   folders: string[];
+  /** Folders in the trash, newest first; their files are listed inside them. */
+  trashedFolders: TrashedFolder[];
   uploads: UploadTask[];
   downloads: DownloadTask[];
   /** Whether there is a vault, and whether it's open. */
@@ -128,6 +130,8 @@ export interface FolderRemoval {
   ids: string[];
   /** The folders made with mkdir that it removed. */
   folders: string[];
+  /** The folder's id in the trash, when it was trashed. */
+  dir?: string;
 }
 
 /** A change the user asked for could not be saved. The message is for them. */
@@ -166,6 +170,7 @@ const INITIAL: DriveState = {
   error: null,
   items: [],
   folders: [],
+  trashedFolders: [],
   uploads: [],
   downloads: [],
   shared: { status: "idle", error: null },
@@ -830,14 +835,47 @@ export class DriveController {
     // The entry goes first: a file whose messages vanished but which still
     // listed would be broken, while unlisted messages only waste space.
     await this.bulk("delete", ids, () => true);
+    await this.deleteOrphans(gone);
+  };
+
+  /** Deletes the messages of removed files, except those a copy still uses. */
+  private async deleteOrphans(gone: DriveItem[]): Promise<void> {
     const inUse = new Set(this.catalog.items.flatMap((item) => item.parts?.map((p) => p.messageId) ?? []));
     const orphans = [...new Set(gone.flatMap((item) => item.parts?.map((p) => p.messageId) ?? []))].filter((m) => !inUse.has(m));
     if (orphans.length) await this.storage.files.deleteMessages(orphans).catch(() => {});
+  }
+
+  /** Deletes everything in the trash for good, folders included. */
+  emptyTrash = async (): Promise<void> => {
+    const dirs = this.catalog.trashedFolders.map((dir) => dir.id);
+    await this.deleteForever(this.state.items.filter((item) => item.trashed && !item.vault).map((item) => item.id));
+    // Their files are gone already; this takes the folders themselves out.
+    await this.record(dirs.map((dir): CatalogEntry => ({ op: "delete", ids: [], dir, at: this.now() })));
   };
 
-  /** Deletes everything in the trash for good. */
-  emptyTrash = (): Promise<void> =>
-    this.deleteForever(this.state.items.filter((item) => item.trashed).map((item) => item.id));
+  /** Brings a trashed folder back where it was, with its files and folders. */
+  restoreFolder = async (dir: string): Promise<void> => {
+    await this.record(this.dirEntries("restore", dir, this.filesInTrashedFolder(dir)));
+  };
+
+  /** Removes a trashed folder and its files for good. Rejects with a DriveActionError. */
+  deleteFolderForever = async (dir: string): Promise<void> => {
+    const ids = this.filesInTrashedFolder(dir);
+    const gone = ids.map((id) => this.item(id));
+    await this.record(this.dirEntries("delete", dir, ids));
+    await this.deleteOrphans(gone);
+  };
+
+  /** Files still in the trash because their folder was trashed. */
+  private filesInTrashedFolder(dir: string): string[] {
+    return this.state.items.filter((item) => item.trashed && item.trashedDir === dir).map((item) => item.id);
+  }
+
+  /** `op` for a trashed folder's files, tagged with it; one entry with no ids when it has none. */
+  private dirEntries(op: BulkOp, dir: string, ids: string[]): CatalogEntry[] {
+    const entries = this.bulkEntries(op, ids, dir);
+    return entries.length ? entries : [{ op, ids: [], dir, at: this.now() }];
+  }
 
   /**
    * Moves a folder to the trash: every file in it, at any depth, and the
@@ -852,8 +890,10 @@ export class DriveController {
     this.removeFolder(path, "archive", (item) => !item.trashed && !item.archived);
 
   /** Puts back a folder that was trashed or archived. */
-  undoFolder = async ({ op, ids, folders }: FolderRemoval): Promise<void> => {
+  undoFolder = async ({ op, ids, folders, dir }: FolderRemoval): Promise<void> => {
     const present = ids.filter((id) => this.state.items.some((item) => item.id === id));
+    // A trashed folder comes back whole, its folders made again with it.
+    if (dir) return this.record(this.dirEntries("restore", dir, present));
     await this.record([
       ...this.bulkEntries(op === "trash" ? "restore" : "unarchive", present),
       ...folders.map((path): CatalogEntry => ({ op: "mkdir", path, at: this.now() })),
@@ -864,8 +904,9 @@ export class DriveController {
     if (path === "/") throw new DriveActionError("My Drive itself can’t be removed.");
     const ids = this.state.items.filter((item) => isWithin(item.folderPath, path) && applies(item)).map((item) => item.id);
     const folders = this.catalog.folders.filter((folder) => isWithin(folder, path));
-    await this.record([...this.bulkEntries(op, ids), { op: "rmdir", path, at: this.now() }]);
-    return { op, path, ids, folders };
+    const dir = op === "trash" ? this.newId() : undefined;
+    await this.record([...this.bulkEntries(op, ids, dir), { op: "rmdir", path, at: this.now(), ...(dir && { trash: dir }) }]);
+    return { op, path, ids, folders, ...(dir && { dir }) };
   }
 
   /** Records `op` for the files it would change, a batch of ids per entry. */
@@ -873,10 +914,10 @@ export class DriveController {
     await this.record(this.bulkEntries(op, ids.filter((id) => applies(this.item(id)))));
   }
 
-  private bulkEntries(op: BulkOp, ids: string[]): CatalogEntry[] {
+  private bulkEntries(op: BulkOp, ids: string[], dir?: string): CatalogEntry[] {
     const entries: CatalogEntry[] = [];
     for (let i = 0; i < ids.length; i += MAX_BULK_IDS) {
-      entries.push({ op, ids: ids.slice(i, i + MAX_BULK_IDS), at: this.now() });
+      entries.push({ op, ids: ids.slice(i, i + MAX_BULK_IDS), at: this.now(), ...(dir && { dir }) });
     }
     return entries;
   }
@@ -941,9 +982,24 @@ export class DriveController {
     const present = new Set(this.catalog.vaultRecords.map((record) => record.id));
     this.vaultItems = this.vaultItems.filter((item) => present.has(item.id));
     const status = !this.catalog.vault ? "none" : this.vaultKey ? "unlocked" : "locked";
+    // A file whose folder isn't in the trash (its rmdir never got written) shows on its own.
+    const dirs = new Set(this.catalog.trashedFolders.map((dir) => dir.id));
+    const items = this.catalog.items.map((item): DriveItem => {
+      if (!item.trashedDir || dirs.has(item.trashedDir)) return item;
+      const { trashedDir: _dir, ...rest } = item;
+      return rest;
+    });
+    const trashedFolders = this.catalog.trashedFolders
+      .map(({ id, path, at }): TrashedFolder => {
+        const inside = items.filter((item) => item.trashed && item.trashedDir === id);
+        const size = inside.reduce((sum, item) => sum + item.size, 0);
+        return { id, path, name: path.slice(path.lastIndexOf("/") + 1), trashedAt: at, fileCount: inside.length, size };
+      })
+      .sort((a, b) => b.trashedAt - a.trashedAt);
     this.set({
-      items: [...this.catalog.items, ...this.sharedItems, ...this.vaultItems],
+      items: [...items, ...this.sharedItems, ...this.vaultItems],
       folders: this.catalog.folders,
+      trashedFolders,
       vault: { status },
     });
   }

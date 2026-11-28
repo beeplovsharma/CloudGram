@@ -900,6 +900,65 @@ describe("removing folders", () => {
     expect(drive.getState().folders.sort()).toEqual(["/Photos", "/Photos/Empty"]);
   });
 
+  const trashList = (drive: DriveController, trashedDir?: string) =>
+    listFiles(drive.getState().items, { section: "trash", folder: "/", query: "", trashedDir }).map((item) => item.name);
+
+  it("lists a trashed folder in Trash as the folder, with its files inside it", async () => {
+    const { drive, storage } = await tree();
+    const loose = drive.getState().items.find((item) => item.name === "keep.txt")!;
+    await drive.trash([loose.id]);
+    await drive.trashFolder("/Photos");
+
+    const [dir] = drive.getState().trashedFolders;
+    expect(dir).toMatchObject({ path: "/Photos", name: "Photos", fileCount: 2, size: 10 });
+    expect(drive.getState().trashedFolders).toHaveLength(1);
+    expect(trashList(drive)).toEqual(["keep.txt"]);
+    expect(trashList(drive, dir.id).sort()).toEqual(["a.jpg", "b.jpg"]);
+    // Searching the trash still finds files in trashed folders.
+    expect(listFiles(drive.getState().items, { section: "trash", folder: "/", query: "a.jpg" })).toHaveLength(1);
+
+    // Another device reading the log sees the same.
+    const other = new DriveController(storage);
+    await other.load();
+    expect(other.getState().trashedFolders.map((d) => [d.path, d.fileCount])).toEqual([["/Photos", 2]]);
+  });
+
+  it("restores a trashed folder whole, empty folders included", async () => {
+    const { drive } = await tree();
+    await drive.trashFolder("/Photos");
+    const [dir] = drive.getState().trashedFolders;
+    await drive.restoreFolder(dir.id);
+    expect(drive.getState().trashedFolders).toEqual([]);
+    expect(drive.getState().items.some((item) => item.trashed)).toBe(false);
+    expect(drive.getState().folders.sort()).toEqual(["/Photos", "/Photos/Empty"]);
+    expect(visibleFolders(drive)).toEqual(["/Photos"]);
+  });
+
+  it("undoing a trashed folder takes it out of Trash", async () => {
+    const { drive } = await tree();
+    const removal = await drive.trashFolder("/Photos");
+    await drive.undoFolder(removal);
+    expect(drive.getState().trashedFolders).toEqual([]);
+    expect(drive.getState().folders.sort()).toEqual(["/Photos", "/Photos/Empty"]);
+  });
+
+  it("deletes a trashed folder for good, and empties folders with the rest of the trash", async () => {
+    const { drive, storage } = await tree();
+    await drive.trashFolder("/Photos");
+    const [dir] = drive.getState().trashedFolders;
+    const messages = storage.messages.size;
+    await drive.deleteFolderForever(dir.id);
+    expect(drive.getState().trashedFolders).toEqual([]);
+    expect(drive.getState().items.map((item) => item.name)).toEqual(["keep.txt"]);
+    expect(storage.messages.size).toBeLessThan(messages);
+
+    await drive.createFolder("/", "Nothing");
+    await drive.trashFolder("/Nothing");
+    expect(drive.getState().trashedFolders.map((d) => [d.name, d.fileCount])).toEqual([["Nothing", 0]]);
+    await drive.emptyTrash();
+    expect(drive.getState().trashedFolders).toEqual([]);
+  });
+
   it("removes an empty folder", async () => {
     const { drive } = setup();
     await drive.load();

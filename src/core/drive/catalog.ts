@@ -11,6 +11,7 @@
  *   cloudgram/1 {"op":"mkdir","path":"/Work/New","at":…}
  *   cloudgram/1 {"op":"mvdir","path":"/Work/New","to":"/Archive/Old","at":…}
  *   cloudgram/1 {"op":"rmdir","path":"/Work/Old","at":…}
+ *   cloudgram/1 {"op":"rmdir","path":"/Work/Old","trash":"<dir>","at":…} keeps it in the trash
  *   cloudgram/1 {"op":"vault","salt":…,"rounds":…,"iv":…,"key":…,"at":…}
  *   cloudgram/1 {"op":"unvault","at":…}
  *   cloudgram/1 {"op":"vadd","id":"…","sealed":{"iv":…,"data":…},"at":…,"parts":[…]}
@@ -19,6 +20,11 @@
  *               archive, unarchive, star, unstar and delete
  *
  * mvdir renames or moves a folder with everything in it, in one entry.
+ * Trashing a folder tags its trash entries and its rmdir with one id, `dir`
+ * and `trash`, so the trash lists the folder rather than every file in it;
+ * restore and delete entries with that `dir` bring it back or remove it, with
+ * no ids when the folder had no files. Versions that don't know the tags see
+ * the files trashed one by one, as before.
  * A copy names the same messages as its source, so nothing is uploaded again.
  * Vault entries hold only what's encrypted (vaultCrypto.ts): `vault` the
  * password-wrapped vault key, the latest one counting; `unvault` removes the
@@ -94,6 +100,17 @@ export interface RemoveFolderEntry {
   op: "rmdir";
   path: string;
   at: number;
+  /** The folder goes to the trash, under this id, rather than away. */
+  trash?: string;
+}
+
+/** A folder in the trash, as the catalog keeps it. */
+export interface TrashedDir {
+  id: string;
+  path: string;
+  at: number;
+  /** Folders to make again on restoring, so empty ones come back: the folder and those made in it. */
+  folders: string[];
 }
 
 /** Sets up the vault, or changes its password: the vault key, wrapped. */
@@ -139,6 +156,11 @@ export interface BulkEntry {
   op: BulkOp;
   ids: string[];
   at: number;
+  /**
+   * A trashed folder: trash puts the files in it, restore and delete act on
+   * it too. Only then can `ids` be empty.
+   */
+  dir?: string;
 }
 
 const BULK_OPS: readonly string[] = ["trash", "restore", "archive", "unarchive", "star", "unstar", "delete"];
@@ -247,7 +269,10 @@ export function decodeEntry(text: string): CatalogEntry | null {
     const parts = decodeVaultParts(raw.parts);
     return parts ? { op, id, sealed: box, at, parts } : null;
   }
-  if (op === "rmdir") return isFolder(raw.path) && raw.path !== "/" && isCount(at) ? { op, path: raw.path, at } : null;
+  if (op === "rmdir") {
+    if (!isFolder(raw.path) || raw.path === "/" || !isCount(at)) return null;
+    return isId(raw.trash) ? { op, path: raw.path, at, trash: raw.trash } : { op, path: raw.path, at };
+  }
   if (op === "mvdir") {
     const { path, to } = raw;
     if (!isFolder(path) || !isFolder(to) || path === "/" || to === "/" || !isCount(at)) return null;
@@ -255,8 +280,10 @@ export function decodeEntry(text: string): CatalogEntry | null {
   }
   if (typeof op === "string" && BULK_OPS.includes(op)) {
     const ids = raw.ids;
-    if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_BULK_IDS || !ids.every(isId) || !isCount(at)) return null;
-    return { op: op as BulkOp, ids, at };
+    const dir = isId(raw.dir) ? raw.dir : undefined;
+    if (!Array.isArray(ids) || ids.length > MAX_BULK_IDS || !ids.every(isId) || !isCount(at)) return null;
+    if (ids.length === 0 && !dir) return null;
+    return dir ? { op: op as BulkOp, ids, at, dir } : { op: op as BulkOp, ids, at };
   }
   if (!isId(id) || !isCount(at)) return null;
   switch (op) {
@@ -304,6 +331,8 @@ export class Catalog {
   vault: VaultSetup | null = null;
   /** Vault files, sealed. */
   private readonly vaultById = new Map<string, VaultRecord>();
+  /** Folders in the trash, by id. */
+  private readonly trashedDirs = new Map<string, TrashedDir>();
   /** Newest log message read, to read only what follows next time. */
   lastMessageId = 0;
 
@@ -349,9 +378,15 @@ export class Catalog {
       case "mkdir":
         this.folderSet.add(entry.path);
         return;
-      case "rmdir":
-        for (const folder of [...this.folderSet]) if (isWithin(folder, entry.path)) this.folderSet.delete(folder);
+      case "rmdir": {
+        const removed = [...this.folderSet].filter((folder) => isWithin(folder, entry.path));
+        for (const folder of removed) this.folderSet.delete(folder);
+        if (entry.trash && !this.trashedDirs.has(entry.trash)) {
+          const folders = [entry.path, ...removed.filter((folder) => folder !== entry.path)];
+          this.trashedDirs.set(entry.trash, { id: entry.trash, path: entry.path, at: entry.at, folders });
+        }
         return;
+      }
       case "mvdir": {
         const { path, to } = entry;
         if (isWithin(to, path)) return;
@@ -370,7 +405,10 @@ export class Catalog {
     }
   }
 
-  private applyBulk({ op, ids, at }: BulkEntry): void {
+  private applyBulk({ op, ids, at, dir }: BulkEntry): void {
+    const trashed = dir ? this.trashedDirs.get(dir) : undefined;
+    if (trashed && op === "restore") for (const folder of trashed.folders) this.folderSet.add(folder);
+    if (trashed && (op === "restore" || op === "delete")) this.trashedDirs.delete(trashed.id);
     for (const id of ids) {
       // Deleting covers vault files too; the other operations are for drive files.
       if (op === "delete") this.vaultById.delete(id);
@@ -378,10 +416,10 @@ export class Catalog {
       if (!item) continue;
       switch (op) {
         case "trash":
-          this.byId.set(id, { ...item, trashed: true, trashedAt: at });
+          this.byId.set(id, { ...item, trashed: true, trashedAt: at, ...(dir && { trashedDir: dir }) });
           break;
         case "restore": {
-          const { trashed: _trashed, trashedAt: _at, ...rest } = item;
+          const { trashed: _trashed, trashedAt: _at, trashedDir: _dir, ...rest } = item;
           this.byId.set(id, rest);
           break;
         }
@@ -418,6 +456,11 @@ export class Catalog {
   seed(items: readonly DriveItem[], folders: readonly string[] = []): void {
     for (const item of items) if (!this.byId.has(item.id)) this.byId.set(item.id, item);
     for (const folder of folders) this.folderSet.add(folder);
+  }
+
+  /** Folders in the trash, as they were trashed. */
+  get trashedFolders(): TrashedDir[] {
+    return [...this.trashedDirs.values()];
   }
 
   /** Folders made explicitly, which keeps empty ones visible. */

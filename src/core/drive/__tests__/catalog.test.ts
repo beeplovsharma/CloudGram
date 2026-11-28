@@ -256,3 +256,15 @@ describe("star entries", () => {
     expect(catalog.items[0].starred).toBeUndefined();
   });
 });
+
+describe("trashed folder entries", () => {
+  it("round-trip with their tags, and need ids only without one", () => {
+    const tagged: CatalogEntry[] = [
+      { op: "trash", ids: ["f1"], at: 5, dir: "d1" },
+      { op: "rmdir", path: "/Photos", at: 5, trash: "d1" },
+      { op: "restore", ids: [], at: 6, dir: "d1" },
+    ];
+    for (const e of tagged) expect(decodeEntry(encodeEntry(e))).toEqual(e);
+    expect(decodeEntry(encodeEntry({ op: "restore", ids: [], at: 6 }))).toBeNull();
+  });
+});

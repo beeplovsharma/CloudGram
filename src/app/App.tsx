@@ -88,6 +88,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
     <DriveScreen
       items={items}
       folderPaths={state.folders}
+      trashedFolders={state.trashedFolders}
       pinned={sample.pinned}
       storage={{ usedBytes: totalBytes(items), byKind: storageByKind(items) }}
       newMenu={{
@@ -163,6 +164,8 @@ function Drive({ preferences }: { preferences: Preferences }) {
         onUnstar: drive.unstar,
         onDeleteForever: drive.deleteForever,
         onEmptyTrash: drive.emptyTrash,
+        onRestoreFolder: drive.restoreFolder,
+        onDeleteFolderForever: drive.deleteFolderForever,
         onTrashFolder: drive.trashFolder,
         onArchiveFolder: drive.archiveFolder,
         onUndoFolder: drive.undoFolder,

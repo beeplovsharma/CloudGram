@@ -38,6 +38,7 @@ import type {
   Section,
   StorageUsage,
   Theme,
+  TrashedFolder,
   ViewMode,
 } from "@/core/drive/types";
 import { canOpen, childFolders, folderName, listFiles, ROOT } from "@/core/drive/view";
@@ -69,6 +70,8 @@ import { SlidingPill } from "../SlidingPill";
 
 export interface DriveScreenProps {
   items: DriveItem[];
+  /** Folders in the trash, shown there as folders rather than as all their files. */
+  trashedFolders?: TrashedFolder[];
   /** Every folder that exists, so empty ones can be shown. */
   folderPaths: string[];
   pinned: PinnedFolder[];
@@ -148,6 +151,9 @@ export interface DriveScreenProps {
     /** Removes files for good, with their stored messages. */
     onDeleteForever: (ids: string[]) => Promise<void>;
     onEmptyTrash: () => Promise<void>;
+    /** A trashed folder, by id: back where it was, or gone for good. */
+    onRestoreFolder: (id: string) => Promise<void>;
+    onDeleteFolderForever: (id: string) => Promise<void>;
     /** Trashes or archives everything in a folder; the result undoes it. */
     onTrashFolder: (path: string) => Promise<FolderRemoval>;
     onArchiveFolder: (path: string) => Promise<FolderRemoval>;
@@ -207,6 +213,8 @@ export function DriveScreen(props: DriveScreenProps) {
   const { sidebarCollapsed = false, onSidebarCollapsedChange } = props;
   const dark = theme === "dark";
   const [section, setSection] = useState<Section>("my-files");
+  /** The trashed folder open in Trash, by id. */
+  const [openTrashed, setOpenTrashed] = useState<string | null>(null);
   const [folder, setFolder] = useState(ROOT);
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -265,10 +273,15 @@ export function DriveScreen(props: DriveScreenProps) {
 
   const searching = query.trim() !== "";
   const browsing = section === "my-files" && !searching;
+  const trashedFolders = useMemo(() => props.trashedFolders ?? [], [props.trashedFolders]);
+  const inTrash = section === "trash";
+  const trashedOpen = inTrash ? (trashedFolders.find((dir) => dir.id === openTrashed) ?? null) : null;
   const files = useMemo(
-    () => listFiles(items, { section, folder, query }),
-    [items, section, folder, query]
+    () => listFiles(items, { section, folder, query, trashedDir: trashedOpen?.id }),
+    [items, section, folder, query, trashedOpen?.id]
   );
+  /** Trashed folders, shown as folders at the top of Trash. */
+  const trashCards = inTrash && !searching && !trashedOpen ? trashedFolders : [];
   const folders = useMemo(
     () => (browsing ? childFolders(items, folderPaths, folder) : []),
     [browsing, items, folderPaths, folder]
@@ -277,6 +290,7 @@ export function DriveScreen(props: DriveScreenProps) {
   const open = (nextSection: Section, nextFolder: string = ROOT) => {
     if (nextSection === "shared") sharing?.refresh();
     setSection(nextSection);
+    setOpenTrashed(null);
     setFolder(nextFolder);
     setQuery("");
     setMenuOpen(false);
@@ -903,6 +917,35 @@ export function DriveScreen(props: DriveScreenProps) {
         ]
       : [];
 
+  /** Counts a trashed folder's files, as in “Trip” and 3 files in it. */
+  const trashedWhat = (dir: TrashedFolder) =>
+    `“${dir.name}”${dir.fileCount ? ` and ${dir.fileCount === 1 ? "1 file" : `${dir.fileCount} files`} in it` : ""}`;
+
+  const trashedFolderMenu = (dir: TrashedFolder): (MenuEntry | null)[] =>
+    fileActions
+      ? [
+          { label: "Open", icon: <FolderOpen className="size-4" />, onSelect: () => setOpenTrashed(dir.id) },
+          null,
+          {
+            label: "Restore",
+            icon: <RotateCcw className="size-4" />,
+            onSelect: () => void report(fileActions.onRestoreFolder(dir.id), `Restored ${trashedWhat(dir)}`),
+          },
+          {
+            label: "Delete forever",
+            icon: <Trash2 className="size-4" />,
+            onSelect: () =>
+              setConfirming({
+                title: "Delete forever?",
+                message: `${trashedWhat(dir)} will be deleted from your Telegram channel. This can’t be undone.`,
+                confirmLabel: "Delete forever",
+                danger: true,
+                onConfirm: () => fileActions.onDeleteFolderForever(dir.id),
+              }),
+          },
+        ]
+      : [];
+
   const folderMenu = (path: string): (MenuEntry | null)[] => [
     { label: "Open", icon: <FolderOpen className="size-4" />, onSelect: () => openFolder(path) },
     uploadEntry(path, "Upload files here"),
@@ -1090,7 +1133,9 @@ export function DriveScreen(props: DriveScreenProps) {
             ? (sharing.error ?? "Couldn’t look for shared files.")
             : "Nothing shared with you yet. Files people send you from CloudGram show up here."
       : section === "trash"
-        ? "Trash is empty."
+        ? trashedOpen
+          ? "No files left in this folder."
+          : "Trash is empty."
         : section === "vault"
         ? "Your Vault is empty. Upload files here, or choose Move to Vault on any file."
         : section === "archive"
@@ -1200,6 +1245,14 @@ export function DriveScreen(props: DriveScreenProps) {
                     </Fragment>
                   ))}
                 </>
+              ) : trashedOpen && !searching ? (
+                <>
+                  <button type="button" onClick={() => setOpenTrashed(null)} className={CRUMB}>
+                    Trash
+                  </button>
+                  <span className="px-2 text-(--cg-faint)">/</span>
+                  {trashedOpen.name}
+                </>
               ) : searching ? (
                 "Search results"
               ) : (
@@ -1237,13 +1290,32 @@ export function DriveScreen(props: DriveScreenProps) {
                 </button>
               </div>
             )}
-            {section === "trash" && !searching && files.length > 0 && fileActions && selectedFiles.length === 0 && (
+            {trashedOpen && !searching && fileActions && selectedFiles.length === 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const dir = trashedOpen;
+                  setOpenTrashed(null);
+                  void report(fileActions.onRestoreFolder(dir.id), `Restored ${trashedWhat(dir)}`);
+                }}
+                className="ml-auto flex h-11 shrink-0 items-center gap-2 rounded-full px-4 text-sm font-semibold text-(--cg-accent-text) hover:bg-(--cg-hover)"
+              >
+                <RotateCcw className="size-4" />
+                Restore folder
+              </button>
+            )}
+            {section === "trash" && !searching && !trashedOpen && files.length + trashCards.length > 0 && fileActions && selectedFiles.length === 0 && (
               <button
                 type="button"
                 onClick={() =>
                   setConfirming({
                     title: "Empty trash?",
-                    message: `${files.length === 1 ? "1 file" : `${files.length} files`} will be deleted from your Telegram channel. This can’t be undone.`,
+                    message: `${[
+                      trashCards.length ? (trashCards.length === 1 ? "1 folder" : `${trashCards.length} folders`) : "",
+                      files.length ? (files.length === 1 ? "1 file" : `${files.length} files`) : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" and ")} will be deleted from your Telegram channel, with everything in them. This can’t be undone.`,
                     confirmLabel: "Empty trash",
                     danger: true,
                     onConfirm: fileActions.onEmptyTrash,
@@ -1301,7 +1373,23 @@ export function DriveScreen(props: DriveScreenProps) {
             </section>
           )}
 
+          {trashCards.length > 0 && (
+            <section aria-label="Trashed folders" className="mt-6">
+              <h2 className={LABEL}>Folders</h2>
+              <FolderCards
+                folders={trashCards.map((dir) => ({ path: dir.id, name: dir.name, fileCount: dir.fileCount }))}
+                onOpen={setOpenTrashed}
+                wrap={(summary, node) => {
+                  const dir = trashCards.find((d) => d.id === summary.path)!;
+                  return <RightClickMenu key={dir.id} items={trashedFolderMenu(dir)}>{node}</RightClickMenu>;
+                }}
+              />
+            </section>
+          )}
+
+          {!(trashCards.length > 0 && files.length === 0) && (
           <section aria-label="Files" className={browsing ? "" : "mt-6"}>
+            {trashCards.length > 0 && <h2 className={LABEL}>Files</h2>}
             {browsing && <h2 className={LABEL}>{folder === ROOT ? "Recent files" : "Files"}</h2>}
             {loadState && items.length === 0 ? (
               <div className="cg-panel rounded-[32px] px-6 py-12 text-center text-sm text-(--cg-muted)" role={loadState.status === "error" ? "alert" : "status"}>
@@ -1354,6 +1442,7 @@ export function DriveScreen(props: DriveScreenProps) {
               </p>
             )}
           </section>
+          )}
           </>
           )}
           </m.div>
