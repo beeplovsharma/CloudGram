@@ -11,6 +11,21 @@ interface FileListProps {
   itemProps?: (file: DriveItem) => HTMLAttributes<HTMLElement>;
   /** A file's preview as JPEG bytes, or null when it has none. */
   thumbnail?: (file: DriveItem) => Promise<Uint8Array | null>;
+  /** Called when a file is clicked, or chosen with Enter. */
+  onOpen?: (file: DriveItem) => void;
+}
+
+/** Click and keyboard handling for a file that opens. */
+function openable(file: DriveItem, onOpen: FileListProps["onOpen"]): HTMLAttributes<HTMLElement> {
+  if (!onOpen) return {};
+  return {
+    tabIndex: 0,
+    onClick: () => onOpen(file),
+    onKeyDown: (event) => {
+      if (event.key === "Enter") onOpen(file);
+    },
+    style: { cursor: "pointer" },
+  };
 }
 
 /** One object URL per preview, kept for the session: the bytes never change. */
@@ -84,7 +99,7 @@ function Badge({ name }: { name: string }) {
   );
 }
 
-export function FileTable({ files, now, wrap = asIs, itemProps = none, thumbnail }: FileListProps) {
+export function FileTable({ files, now, wrap = asIs, itemProps = none, thumbnail, onOpen }: FileListProps) {
   return (
     <div role="table" aria-label="Files" className="cg-panel rounded-[32px] pb-2">
       <div
@@ -100,6 +115,7 @@ export function FileTable({ files, now, wrap = asIs, itemProps = none, thumbnail
         <div
           key={file.id}
           {...itemProps(file)}
+          {...openable(file, onOpen)}
           role="row"
           className={`cg-row cg-glass-hover ${COLUMNS} mx-2 h-14 rounded-2xl pr-[17px] pl-[10px]`}
         >
@@ -118,14 +134,14 @@ export function FileTable({ files, now, wrap = asIs, itemProps = none, thumbnail
   );
 }
 
-export function FileGrid({ files, now, wrap = asIs, itemProps = none, thumbnail }: FileListProps) {
+export function FileGrid({ files, now, wrap = asIs, itemProps = none, thumbnail, onOpen }: FileListProps) {
   return (
     <ul
       aria-label="Files"
       className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(180px,1fr))]"
     >
       {files.map((file) => wrap(file,
-        <li key={file.id} {...itemProps(file)} className="cg-panel cg-tile cg-glass-hover min-w-0 rounded-[26px] p-3">
+        <li key={file.id} {...itemProps(file)} {...openable(file, onOpen)} className="cg-panel cg-tile cg-glass-hover min-w-0 rounded-[26px] p-3">
           <Preview file={file} load={thumbnail} className="h-24 w-full rounded-[18px] bg-(--cg-field)" />
           <p className="mt-2.5 truncate px-1.5 text-sm font-semibold" title={file.name}>
             {file.name}

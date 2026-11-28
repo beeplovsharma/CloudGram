@@ -315,6 +315,29 @@ export class DriveController {
     return preview;
   };
 
+  /**
+   * Reads bytes `start` up to `end` (exclusive) of a stored file, across its
+   * parts, for streaming. Only what is asked for is fetched.
+   */
+  readRange = (item: DriveItem, start: number, end: number, signal?: AbortSignal): AsyncIterable<Uint8Array> => {
+    const storage = this.storage;
+    return {
+      async *[Symbol.asyncIterator]() {
+        let partStart = 0;
+        for (const part of item.parts ?? []) {
+          const partEnd = partStart + part.size;
+          const from = Math.max(start, partStart);
+          const to = Math.min(end, partEnd);
+          if (from < to) {
+            yield* storage.files.downloadPart(part.messageId, signal, { offset: from - partStart, length: to - from });
+          }
+          partStart = partEnd;
+          if (partStart >= end) return;
+        }
+      },
+    };
+  };
+
   /** Whether `item` can be saved here, or why not: for disabling the menu option. */
   canDownload = (item: DriveItem): string | null => {
     if (!this.saver) return "Downloads aren’t available here.";

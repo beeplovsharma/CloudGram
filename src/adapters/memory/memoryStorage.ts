@@ -78,14 +78,25 @@ export function createMemoryStorage({
       async thumbnail(messageId) {
         return messages.get(messageId)?.thumbnail ?? null;
       },
-      async *downloadPart(messageId, signal) {
+      async *downloadPart(messageId, signal, range) {
         const data = messages.get(messageId)?.data;
         if (!data) throw new Error(`message ${messageId} holds no file`);
+        const from = range?.offset ?? 0;
+        const to = range ? from + range.length : Infinity;
+        let at = 0;
         for (const chunk of data) {
+          const start = Math.max(from - at, 0);
+          const end = Math.min(to - at, chunk.length);
+          at += chunk.length;
+          if (end <= start) {
+            if (at >= to) return;
+            continue;
+          }
           signal?.throwIfAborted();
-          if (bytesPerSecond > 0) await tick((chunk.length / bytesPerSecond) * 1000);
+          if (bytesPerSecond > 0) await tick(((end - start) / bytesPerSecond) * 1000);
           signal?.throwIfAborted();
-          yield chunk;
+          yield chunk.subarray(start, end);
+          if (at >= to) return;
         }
       },
       async deleteMessages(ids) {

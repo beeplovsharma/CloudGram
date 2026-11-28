@@ -53,6 +53,8 @@ const HISTORY_PAGE = 100;
 const THUMBNAIL_BATCH = 100;
 /** Preview downloads at once, so a screen of them doesn't crowd out transfers. */
 const THUMBNAIL_DOWNLOADS = 4;
+/** How long a looked-up document is reused before asking again. */
+const DOCUMENT_CACHE_MS = 10 * 60 * 1000;
 /** Telegram ignores document previews larger than this. */
 const MAX_THUMBNAIL_BYTES = 200 * 1024;
 const MAX_ATTEMPTS = 5;
@@ -297,6 +299,20 @@ export function createTeleprotoStorage(
 
   const thumbnailSlots = new ChunkSlots(THUMBNAIL_DOWNLOADS);
 
+  /** Documents by message, kept a while: streaming asks for many ranges of one file. */
+  const documents = new Map<number, { media: Api.MessageMediaDocument; at: number }>();
+
+  async function documentMedia(messageId: number, fresh = false): Promise<Api.MessageMediaDocument> {
+    const cached = documents.get(messageId);
+    if (cached && !fresh && now() - cached.at < DOCUMENT_CACHE_MS) return cached.media;
+    const message = await documentMessage(messageId);
+    if (!(message?.media instanceof Api.MessageMediaDocument)) {
+      throw new AuthError("unknown", undefined, `message ${messageId} holds no file`);
+    }
+    documents.set(messageId, { media: message.media, at: now() });
+    return message.media;
+  }
+
   const files: FileStore = {
     maxPartBytes: MAX_PART_BYTES,
 
@@ -499,29 +515,39 @@ export function createTeleprotoStorage(
       }
     },
 
-    async *downloadPart(messageId, signal) {
+    async *downloadPart(messageId, signal, range) {
       const client = await connected();
-      const { id, accessHash } = await storageChannel();
-      const input = new Api.InputChannel({ channelId: id, accessHash: accessHash ?? helpers.returnBigInt(0) });
-      // Fetched afresh each time: the file reference inside it expires.
-      const result = await call(
-        () => client.invoke(new Api.channels.GetMessages({ channel: input, id: [new Api.InputMessageID({ id: messageId })] })),
-        { repeatable: true, signal }
-      );
-      const message = "messages" in result ? result.messages.find((m) => m.id === messageId) : undefined;
-      if (!(message instanceof Api.Message) || !(message.media instanceof Api.MessageMediaDocument)) {
-        throw new AuthError("unknown", undefined, `message ${messageId} holds no file`);
-      }
-      // The library spreads chunks over its download connections, follows the
-      // file to its data center and hands them back in order.
-      try {
-        for await (const chunk of client.iterDownload(message.media, { requestSize: UPLOAD_PART_BYTES, signal })) {
-          yield new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      const offset = range?.offset ?? 0;
+      let left = range ? range.length : Infinity;
+      if (left <= 0) return;
+      // A file reference can expire while cached; then the message is fetched again, once.
+      for (let attempt = 1; ; attempt++) {
+        const media = await documentMedia(messageId, attempt > 1);
+        let sent = 0;
+        try {
+          // The library spreads chunks over its download connections, follows
+          // the file to its data center and hands them back in order.
+          const chunks = client.iterDownload(media, {
+            requestSize: UPLOAD_PART_BYTES,
+            offset,
+            ...(range ? { limit: range.length } : {}),
+            signal,
+          });
+          for await (const chunk of chunks) {
+            const bytes = new Uint8Array(chunk.buffer, chunk.byteOffset, Math.min(chunk.byteLength, left));
+            sent += bytes.length;
+            left -= bytes.length;
+            yield bytes;
+            if (left <= 0) return;
+          }
+          signal?.throwIfAborted();
+          return;
+        } catch (error) {
+          if (signal?.aborted) throw signal.reason;
+          const expired = /FILE_REFERENCE_(EXPIRED|INVALID)/.test((error as Error)?.message ?? "");
+          if (!expired || attempt > 1 || sent > 0) throw toAuthError(error);
         }
-      } catch (error) {
-        throw signal?.aborted ? signal.reason : toAuthError(error);
       }
-      signal?.throwIfAborted();
     },
 
     async deleteMessages(messageIds) {

@@ -725,3 +725,32 @@ describe("previews", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("reading a range", () => {
+  it("reads only the bytes asked for, across split parts", async () => {
+    const storage = createMemoryStorage({ maxPartBytes: 1000 });
+    const reads = vi.spyOn(storage.files, "downloadPart");
+    const { drive } = setup(storage);
+    await drive.load();
+    const file: LocalFile = {
+      name: "clip.mp4",
+      type: "video/mp4",
+      size: 2500,
+      read: async (offset, length) => Uint8Array.from({ length }, (_, i) => (offset + i) % 251),
+    };
+    drive.upload([file], "/");
+    await settled(drive);
+    const [item] = drive.getState().items;
+
+    const bytes: number[] = [];
+    for await (const chunk of drive.readRange(item, 900, 2100)) bytes.push(...chunk);
+    expect(bytes).toHaveLength(1200);
+    expect(bytes.every((byte, i) => byte === (900 + i) % 251)).toBe(true);
+    // The first part from 900, all of the second, the third up to 100; nothing else.
+    expect(reads.mock.calls.map(([, , range]) => range)).toEqual([
+      { offset: 900, length: 100 },
+      { offset: 0, length: 1000 },
+      { offset: 0, length: 100 },
+    ]);
+  });
+});

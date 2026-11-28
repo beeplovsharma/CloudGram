@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   List,
   Pencil,
+  Play,
   RefreshCw,
   Upload,
 } from "lucide-react";
@@ -26,7 +27,7 @@ import type {
   Theme,
   ViewMode,
 } from "@/core/drive/types";
-import { childFolders, folderName, listFiles, ROOT } from "@/core/drive/view";
+import { canOpen, childFolders, folderName, listFiles, ROOT } from "@/core/drive/view";
 import { FileGrid, FileTable } from "./FileList";
 import {
   FolderPickerDialog,
@@ -38,6 +39,7 @@ import {
   type NameRequest,
 } from "./menus";
 import { FolderCards } from "./FolderCards";
+import { MediaViewer } from "./MediaViewer";
 import { sectionLabel } from "./sections";
 import { Sidebar } from "./Sidebar";
 import { TopBar, type NewMenuActions } from "./TopBar";
@@ -65,6 +67,8 @@ export interface DriveScreenProps {
   downloadBlocked?: (item: DriveItem) => string | null;
   /** A file's preview as JPEG bytes, or null when it has none. */
   thumbnail?: (item: DriveItem) => Promise<Uint8Array | null>;
+  /** Plays images, videos and audio: a URL for the file, or null when it can't. */
+  media?: { open: (item: DriveItem) => Promise<string | null>; release: (url: string) => void };
   transfer?: TransferStats | null;
   uploadSpeed?: { choice: SpeedChoice; active: TransferSpeed };
   onUploadSpeedChange?: (choice: SpeedChoice) => void;
@@ -112,7 +116,7 @@ const VIEWS = [
 export function DriveScreen(props: DriveScreenProps) {
   const { items, folderPaths, pinned, storage, newMenu: menu = {} } = props;
   const { onUpload, uploads = [], uploadActions, loadState } = props;
-  const { downloads = [], onDownload, downloadBlocked, thumbnail } = props;
+  const { downloads = [], onDownload, downloadBlocked, thumbnail, media } = props;
   const { fileActions, onRefresh } = props;
   const { transfer = null, uploadSpeed = { choice: "auto", active: "standard" }, onUploadSpeedChange } = props;
   const { theme, onThemeChange, view, onViewChange, onLogout } = props;
@@ -130,6 +134,7 @@ export function DriveScreen(props: DriveScreenProps) {
   const [picking, setPicking] = useState<FolderPick | null>(null);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [dropOver, setDropOver] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<DriveItem | null>(null);
   /** What is being dragged inside the drive. Drag data can't be read until the drop. */
   const dragged = useRef<Dragged | null>(null);
   /** Folder the file picker uploads into; set just before it opens. */
@@ -200,6 +205,19 @@ export function DriveScreen(props: DriveScreenProps) {
       onSubmit: async (name) => void (await fileActions.onCreateFolder(parent, name)),
     });
 
+  /** Starts a download, reporting why if it can't. */
+  const startDownload = (id: string) => {
+    try {
+      onDownload?.(id);
+    } catch (error) {
+      setNotice({ text: error instanceof Error ? error.message : "Couldn’t start the download.", error: true });
+    }
+  };
+
+  const openFile = media ? (file: DriveItem) => canOpen(file) && setViewing(file) : undefined;
+  /** What the viewer steps through: the openable files in view, in order. */
+  const viewable = useMemo(() => (media ? files.filter(canOpen) : []), [media, files]);
+
   const fileMenu = (file: DriveItem): (MenuEntry | null)[] => {
     const blocked = onDownload ? (downloadBlocked?.(file) ?? null) : "Downloads aren’t available here.";
     const download: MenuEntry = {
@@ -207,18 +225,14 @@ export function DriveScreen(props: DriveScreenProps) {
       icon: <Download className="size-4" />,
       disabled: blocked !== null,
       hint: blocked && file.parts?.length ? "Too large" : undefined,
-      onSelect: onDownload
-        ? () => {
-            try {
-              onDownload(file.id);
-            } catch (error) {
-              setNotice({ text: error instanceof Error ? error.message : "Couldn’t start the download.", error: true });
-            }
-          }
-        : undefined,
+      onSelect: onDownload ? () => startDownload(file.id) : undefined,
     };
-    if (file.trashed || !fileActions) return [download];
+    const open: MenuEntry[] = openFile && canOpen(file)
+      ? [{ label: "Open", icon: <Play className="size-4" />, onSelect: () => openFile(file) }]
+      : [];
+    if (file.trashed || !fileActions) return [...open, download];
     return [
+      ...open,
       download,
       null,
       {
@@ -561,6 +575,7 @@ export function DriveScreen(props: DriveScreenProps) {
               <FilesView
                 files={files}
                 thumbnail={thumbnail}
+                onOpen={openFile}
                 now={new Date()}
                 itemProps={(file) =>
                   fileActions && !file.trashed
@@ -621,6 +636,17 @@ export function DriveScreen(props: DriveScreenProps) {
           </m.p>
         )}
       </AnimatePresence>
+      {media && (
+        <MediaViewer
+          files={viewable}
+          current={viewing}
+          onChange={setViewing}
+          open={media.open}
+          release={media.release}
+          thumbnail={thumbnail}
+          onDownload={onDownload ? startDownload : undefined}
+        />
+      )}
       {uploadActions && (
         <UploadPanel
           uploads={uploads}

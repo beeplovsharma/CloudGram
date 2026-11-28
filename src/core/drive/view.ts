@@ -111,6 +111,12 @@ export function hasPreview(item: Pick<DriveItem, "name" | "type">): boolean {
   return kind === "images" || kind === "videos";
 }
 
+/** Images, videos and audio open in the viewer; other files are downloaded. */
+export function canOpen(item: Pick<DriveItem, "name" | "type" | "parts">): boolean {
+  const kind = fileKind(item);
+  return Boolean(item.parts?.length) && (kind === "images" || kind === "videos" || kind === "audio");
+}
+
 /** Bytes stored per kind of file, trash included, in FILE_KINDS order; kinds with none left out. */
 export function storageByKind(items: readonly DriveItem[]): { kind: FileKind; bytes: number }[] {
   const totals = new Map<FileKind, number>();

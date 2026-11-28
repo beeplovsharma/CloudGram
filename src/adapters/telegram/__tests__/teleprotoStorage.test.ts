@@ -382,6 +382,42 @@ describe("downloading a part", () => {
     expect(iterDownload.mock.calls[0][0]).toBeInstanceOf(Api.MessageMediaDocument);
   });
 
+  it("reads just a range, trimming the last chunk", async () => {
+    const { storage, client } = setup((request) =>
+      request instanceof Api.channels.GetMessages
+        ? new Api.messages.ChannelMessages({ pts: 0, count: 1, messages: [documentMessage(41)], topics: [], chats: [], users: [] })
+        : true
+    );
+    const iterDownload = vi.fn(async function* (_media: unknown, _params: unknown) {
+      yield Buffer.from([1, 2, 3, 4]);
+      yield Buffer.from([5, 6, 7, 8]);
+    });
+    Object.assign(client, { iterDownload });
+    const chunks: number[][] = [];
+    for await (const chunk of storage.files.downloadPart(41, undefined, { offset: 100, length: 6 })) chunks.push([...chunk]);
+    expect(chunks).toEqual([[1, 2, 3, 4], [5, 6]]);
+    expect(iterDownload.mock.calls[0][1]).toMatchObject({ offset: 100, limit: 6 });
+  });
+
+  it("looks the message up again once when its file reference expired", async () => {
+    const { storage, client, requests } = setup((request) =>
+      request instanceof Api.channels.GetMessages
+        ? new Api.messages.ChannelMessages({ pts: 0, count: 1, messages: [documentMessage(41)], topics: [], chats: [], users: [] })
+        : true
+    );
+    let calls = 0;
+    Object.assign(client, {
+      iterDownload: vi.fn(async function* () {
+        if (calls++ === 0) throw telegramError("FILE_REFERENCE_EXPIRED");
+        yield Buffer.from([9]);
+      }),
+    });
+    const chunks: number[][] = [];
+    for await (const chunk of storage.files.downloadPart(41)) chunks.push([...chunk]);
+    expect(chunks).toEqual([[9]]);
+    expect(requests.filter((r) => r instanceof Api.channels.GetMessages)).toHaveLength(2);
+  });
+
   it("fails when the message holds no file", async () => {
     const { storage } = setup(() => new Api.messages.ChannelMessages({ pts: 0, count: 0, messages: [], topics: [], chats: [], users: [] }));
     const read = async () => {

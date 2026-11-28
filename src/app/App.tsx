@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { createBrowserFileSaver } from "@/adapters/browser/fileSaver";
+import { createMediaStreamer } from "@/adapters/browser/mediaStream";
 import { fromBrowserFile } from "@/adapters/browser/localFile";
 import { buildSampleDrive } from "@/adapters/sample/sampleDrive";
 import { DEMO_NOTICES } from "@/adapters/telegram/demoAuth";
 import { DriveController } from "@/core/drive/controller";
+import type { DriveItem } from "@/core/drive/types";
 import { storageByKind, totalBytes } from "@/core/drive/view";
 import { LoginScreen } from "@/features/auth/LoginScreen";
 import { DriveScreen } from "@/features/drive/DriveScreen";
@@ -25,6 +27,20 @@ function Drive({ preferences }: { preferences: Preferences }) {
         saver: createBrowserFileSaver(),
       }), [sample]);
   const state = useSyncExternalStore(drive.subscribe, drive.getState);
+  // Images, videos and audio stream from Telegram as they play.
+  const media = useMemo(() => {
+    const streamer = createMediaStreamer();
+    return {
+      open: (item: DriveItem) =>
+        streamer.open({
+          name: item.name,
+          size: item.size,
+          type: item.type ?? "",
+          read: (start, end, signal) => drive.readRange(item, start, end, signal),
+        }),
+      release: streamer.close,
+    };
+  }, [drive]);
   useEffect(() => {
     void drive.load();
     return drive.cancelAll;
@@ -66,6 +82,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
       onDownload={drive.download}
       downloadBlocked={drive.canDownload}
       thumbnail={drive.thumbnail}
+      media={media}
       transfer={state.transfer}
       uploadSpeed={state.speed}
       onUploadSpeedChange={preferences.setUploadSpeed}

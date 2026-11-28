@@ -6,6 +6,12 @@ export interface ByteSource {
   read(offset: number, length: number): Promise<Uint8Array>;
 }
 
+/** `length` bytes from `offset`. */
+export interface ByteRange {
+  offset: number;
+  length: number;
+}
+
 /** A file picked by the user. Adapters: browser File, Tauri path. */
 export interface LocalFile extends ByteSource {
   name: string;
@@ -59,10 +65,11 @@ export interface FileStore {
   setSpeed?(speed: TransferSpeed): void;
   stats?(): TransferStats;
   /**
-   * Reads one stored part from the start, chunk by chunk and in order. Stops
-   * with the signal's reason when it is aborted.
+   * Reads one stored part, chunk by chunk and in order: all of it, or just
+   * `range`, for streaming and seeking. Stops with the signal's reason when
+   * it is aborted.
    */
-  downloadPart(messageId: number, signal?: AbortSignal): AsyncIterable<Uint8Array>;
+  downloadPart(messageId: number, signal?: AbortSignal, range?: ByteRange): AsyncIterable<Uint8Array>;
   /** The preview stored with a part, as JPEG bytes, or null when it has none. */
   thumbnail?(messageId: number, signal?: AbortSignal): Promise<Uint8Array | null>;
   /** Removes messages, such as the parts of an upload that was cancelled. */

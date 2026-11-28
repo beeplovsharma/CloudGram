@@ -109,6 +109,16 @@ account sees the same drive.
   as files scroll into view: messages are looked up 100 at a time and
   previews downloaded 4 at a time, then kept for the session. Images uploaded
   earlier show a preview only if Telegram made one itself.
+- **Playing media:** clicking an image, video or song opens it in a viewer;
+  arrow keys step through the files in view. It streams rather than
+  downloading first: a service worker (`public/stream-sw.js`) answers the
+  player's byte-range requests by asking the page, which fetches just that
+  range from Telegram, across split parts, and hands it back a chunk at a time
+  as the player reads (`src/adapters/browser/mediaStream.ts`). Playback starts
+  at once, seeking fetches only what's needed, and memory stays flat. Where
+  the worker isn't running (after a hard reload, in some private windows),
+  files up to 200 MB are read into memory instead. Formats the browser can't
+  play, such as most MKV or HEIC, offer a download.
 - Demo mode keeps uploads in memory until the page reloads.
 
 ## Layout
