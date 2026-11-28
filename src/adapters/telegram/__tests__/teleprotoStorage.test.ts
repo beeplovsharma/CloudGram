@@ -557,6 +557,77 @@ describe("sending to chats", () => {
   });
 });
 
+describe("sending folders", () => {
+  const doc = (id: number) =>
+    new Api.Document({
+      id: helpers.returnBigInt(id),
+      accessHash: helpers.returnBigInt(3),
+      fileReference: Buffer.from([1]),
+      date: 0,
+      mimeType: "image/jpeg",
+      size: helpers.returnBigInt(100),
+      dcId: 2,
+      attributes: [new Api.DocumentAttributeFilename({ fileName: "stored.jpg" })],
+    });
+  const fileMessage = (id: number, caption: string) =>
+    new Api.Message({
+      id,
+      peerId: new Api.PeerUser({ userId: helpers.returnBigInt(9) }),
+      fromId: new Api.PeerUser({ userId: helpers.returnBigInt(9) }),
+      date: 100,
+      message: caption,
+      media: new Api.MessageMediaDocument({ document: doc(id) }),
+    });
+
+  it("labels each file with its name and folder, and reads them back", async () => {
+    let sent = 50;
+    const { storage, requests } = setup((request) => {
+      if (request instanceof Api.contacts.ResolvePhone) {
+        return new Api.contacts.ResolvedPeer({
+          peer: new Api.PeerUser({ userId: helpers.returnBigInt(9) }),
+          users: [new Api.User({ id: helpers.returnBigInt(9), accessHash: helpers.returnBigInt(90), firstName: "Alex" })],
+          chats: [],
+        });
+      }
+      if (request instanceof Api.channels.GetMessages) {
+        return new Api.messages.ChannelMessages({ pts: 0, count: 1, messages: request.id.map((i: any) => fileMessage(i.id, "")), topics: [], chats: [], users: [] });
+      }
+      if (request instanceof Api.messages.SendMedia) return sentAs(sent++, request);
+      if (request instanceof Api.messages.SearchGlobal) {
+        return new Api.messages.Messages({
+          messages: [
+            fileMessage(21, "b.jpg\n📁 Trip/Day 1\n#CloudGram"),
+            fileMessage(20, "b.jpg\n📁 Trip\n#CloudGram"),
+            fileMessage(19, "odd.jpg\n📁 Trip/../x\n#CloudGram"),
+          ],
+          topics: [],
+          chats: [],
+          users: [new Api.User({ id: helpers.returnBigInt(9), accessHash: helpers.returnBigInt(90), firstName: "Alex" })],
+        });
+      }
+      return true;
+    });
+    const [alex] = await storage.chats!.search("+1 555 010 9999");
+    await storage.chats!.send(alex, [
+      { messageId: 3, name: "a.jpg", renamed: false, index: 0, count: 1, folder: "Trip" },
+      { messageId: 4, name: "b.jpg", renamed: false, index: 0, count: 1, folder: "Trip/Day 1" },
+    ]);
+    const sends = requests.filter((r) => r instanceof Api.messages.SendMedia) as any[];
+    expect(sends.map((r) => r.message)).toEqual(["a.jpg\n📁 Trip\n#CloudGram", "b.jpg\n📁 Trip/Day 1\n#CloudGram"]);
+
+    // Same name in two folders: two files. A folder that can't be one is dropped.
+    const files = await storage.chats!.received();
+    expect(files.map((f) => [f.name, f.folder])).toEqual(
+      expect.arrayContaining([
+        ["b.jpg", "Trip"],
+        ["b.jpg", "Trip/Day 1"],
+        ["odd.jpg", undefined],
+      ])
+    );
+    expect(files).toHaveLength(3);
+  });
+});
+
 describe("deleting", () => {
   it("deletes in batches of 100", async () => {
     const { storage, requests } = setup(() => new Api.messages.AffectedMessages({ pts: 0, ptsCount: 0 }));

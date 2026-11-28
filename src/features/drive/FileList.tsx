@@ -174,8 +174,11 @@ export function FileTable(props: FileListProps) {
               </span>
               {/* Phones drop the columns; the details go under the name. */}
               <span className="block truncate text-xs text-(--cg-muted) md:hidden">
-                {[formatSize(file.size), formatModified(file.modifiedAt, now), file.owner].filter(Boolean).join(" · ")}
+                {[formatSize(file.size), formatModified(file.modifiedAt, now), file.owner, inFolder(file)].filter(Boolean).join(" · ")}
               </span>
+              {file.sharedFolder && (
+                <span className="hidden truncate text-xs text-(--cg-muted) md:block">{inFolder(file)}</span>
+              )}
             </span>
           </span>
           <span role="cell" className={`${META} hidden md:block`}>{file.owner ?? "You"}</span>
@@ -206,10 +209,15 @@ export function FileGrid(props: FileListProps) {
             {file.starred && <StarMark />}
           </p>
           <p className={`${META} px-1.5 pb-0.5`}>
-            {formatSize(file.size)} · {formatModified(file.modifiedAt, now)}
+            {[formatSize(file.size), formatModified(file.modifiedAt, now), inFolder(file)].filter(Boolean).join(" · ")}
           </p>
         </li>
       ))}
     </ul>
   );
+}
+
+/** Where a file sent as part of a folder sits in it: "in Trip/Day 1". */
+function inFolder(file: DriveItem): string | undefined {
+  return file.sharedFolder ? `in ${file.sharedFolder}` : undefined;
 }

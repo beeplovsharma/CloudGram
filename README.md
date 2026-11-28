@@ -113,6 +113,11 @@ account sees the same drive.
   the document into their own storage channel and catalogs it. Shared files
   don't count towards storage. Anyone can see the tag in the chat, and
   removing the message from the chat removes it from their Shared.
+- **Sharing folders:** a folder's Send to… sends every file in it and its
+  folders (not archived or trashed ones), each with its name on the first
+  line and its place on a second, `📁 Trip/Day 1`. Shared shows that place
+  under each file, and Add to My Drive puts the files back in the same
+  folders inside the target. Older versions see the files without folders.
 - **Phones and touch:** below 640 px the list drops its columns and shows
   size, date and owner under each name, New becomes a round + button, menus
   open as a sheet along the bottom, and the selection bar and transfers
@@ -137,6 +142,11 @@ account sees the same drive.
   catalog entry names them. A file that hasn't been named in the catalog isn't
   in the drive, so if an upload fails or is cancelled, the parts it already
   sent are deleted (`src/core/drive/controller.ts`).
+- **Folder uploads:** New > Upload folder (or a folder's menu, or dropping a
+  folder) uploads it with its tree: every folder is made first with `mkdir`,
+  empty ones included when dropped, and an existing folder of the same name
+  is added to (`uploadTree`, `src/features/drive/folderUpload.ts`). In the
+  Vault, which has no folders, only the files go in.
 - **Large files:** an account without Premium can send 2000 MB per message
   (4000 parts of 512 KB). Larger files are split into `name.001`, `name.002`,
   and so on. Chunks are read from disk only when sent, 8 in flight over the library's dedicated upload connections, so memory

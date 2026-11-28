@@ -8,6 +8,7 @@ import {
   Download,
   FolderInput,
   FolderOpen,
+  FolderUp,
   FolderPlus,
   KeyRound,
   LockKeyhole,
@@ -56,6 +57,7 @@ import {
   type NameRequest,
 } from "./menus";
 import { FolderCards } from "./FolderCards";
+import { droppedTree, fromFolderPicker, type FolderFile, type PickedTree } from "./folderUpload";
 import { MediaViewer } from "./MediaViewer";
 import { VaultGate, VaultPasswordForm, VaultRemoveForm } from "./VaultGate";
 import { sectionLabel } from "./sections";
@@ -74,6 +76,11 @@ export interface DriveScreenProps {
   newMenu?: NewMenuActions;
   /** Stores picked or dropped files in `folder`. Leave out to disable uploads. */
   onUpload?: (files: File[], folder: string) => void;
+  /**
+   * Stores a picked or dropped folder in `folder`, keeping its folders. Each
+   * file's path starts with the folder's own name. Rejects with a message.
+   */
+  onUploadFolder?: (files: FolderFile[], folder: string, emptyFolders: string[]) => Promise<void>;
   uploads?: UploadTask[];
   downloads?: DownloadTask[];
   /**
@@ -110,6 +117,8 @@ export interface DriveScreenProps {
     send: (ids: string[], to: ChatTarget) => Promise<void>;
     /** Copies files shared with the user into their drive, in `folder`. */
     keep: (ids: string[], folder: string) => Promise<void>;
+    /** Sends everything in a folder, keeping its folders for the recipient. */
+    sendFolder: (path: string, to: ChatTarget) => Promise<void>;
     /** Looks again for files shared with the user. */
     refresh: () => void;
     status: "idle" | "loading" | "ready" | "error";
@@ -189,7 +198,7 @@ const VIEWS = [
 
 export function DriveScreen(props: DriveScreenProps) {
   const { items, folderPaths, pinned, storage, newMenu: menu = {} } = props;
-  const { onUpload: onUploadToDrive, uploads = [], uploadActions, loadState } = props;
+  const { onUpload: onUploadToDrive, onUploadFolder: onUploadTreeToDrive, uploads = [], uploadActions, loadState } = props;
   const { vault } = props;
   const { downloads = [], onDownload, onDownloadMany, downloadBlocked, thumbnail, media, sharing } = props;
   const { fileActions, onRefresh } = props;
@@ -203,6 +212,7 @@ export function DriveScreen(props: DriveScreenProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const folderPicker = useRef<HTMLInputElement>(null);
   const viewToggle = useRef<HTMLDivElement>(null);
   const [themeRoot, setThemeRoot] = useState<HTMLElement | null>(null);
   const [naming, setNaming] = useState<NameRequest | null>(null);
@@ -223,6 +233,17 @@ export function DriveScreen(props: DriveScreenProps) {
         ? (files: File[]) => void vault.upload(files).catch(reportError)
         : undefined
       : onUploadToDrive;
+  /** Folders keep their tree in the drive; the Vault has no folders, so they go in as their files. */
+  const onUploadTree: ((tree: PickedTree, folder: string) => void) | undefined = inVault
+    ? onUpload && ((tree) => onUpload(tree.files.map((entry) => entry.file), ROOT))
+    : onUploadTreeToDrive &&
+      ((tree, folder) => {
+        const count = tree.files.length;
+        void onUploadTreeToDrive(tree.files, folder, tree.emptyFolders).then(
+          () => count === 0 && setNotice({ text: "Folder added. It has no files.", error: false }),
+          reportError
+        );
+      });
   const [dropOver, setDropOver] = useState<string | null>(null);
   const [viewing, setViewing] = useState<DriveItem | null>(null);
   /** Selected files, by id. */
@@ -268,9 +289,14 @@ export function DriveScreen(props: DriveScreenProps) {
     uploadTarget.current = target;
     picker.current?.click();
   };
+  const pickFolderFor = (target: string) => {
+    uploadTarget.current = target;
+    folderPicker.current?.click();
+  };
   const newMenu: NewMenuActions = {
     ...menu,
     ...(onUpload ? { onUpload: () => pickFilesFor(uploadFolder) } : {}),
+    ...(onUploadTree ? { onUploadFolder: () => pickFolderFor(uploadFolder) } : {}),
     ...(fileActions ? { onNewFolder: () => startNewFolder(uploadFolder) } : {}),
   };
 
@@ -850,9 +876,38 @@ export function DriveScreen(props: DriveScreenProps) {
     onSelect: onUpload ? () => pickFilesFor(target) : undefined,
   });
 
+  const uploadFolderEntry = (target: string, label = "Upload folder"): MenuEntry => ({
+    label,
+    icon: <FolderUp className="size-4" />,
+    onSelect: onUploadTree ? () => pickFolderFor(target) : undefined,
+  });
+
+  /** Sends a folder, and the folders in it, to a Telegram chat. */
+  const sendFolderEntry = (path: string): MenuEntry[] =>
+    sharing
+      ? [
+          {
+            label: "Send to…",
+            icon: <Send className="size-4" />,
+            onSelect: () =>
+              setSending({
+                title: `Send “${folderName(path)}” to…`,
+                recent: sharing.recent,
+                search: sharing.search,
+                onSend: async (to) => {
+                  await sharing.sendFolder(path, to);
+                  setNotice({ text: `Sent “${folderName(path)}” to ${to.title}`, error: false });
+                },
+              }),
+          },
+        ]
+      : [];
+
   const folderMenu = (path: string): (MenuEntry | null)[] => [
     { label: "Open", icon: <FolderOpen className="size-4" />, onSelect: () => openFolder(path) },
     uploadEntry(path, "Upload files here"),
+    uploadFolderEntry(path, "Upload folder here"),
+    ...sendFolderEntry(path),
     ...(fileActions
       ? [
           null,
@@ -898,6 +953,7 @@ export function DriveScreen(props: DriveScreenProps) {
 
   const backgroundMenu: (MenuEntry | null)[] = [
     uploadEntry(uploadFolder, browsing && folder !== ROOT ? `Upload to ${folderName(folder)}` : "Upload files"),
+    uploadFolderEntry(uploadFolder, browsing && folder !== ROOT ? `Upload folder to ${folderName(folder)}` : "Upload folder"),
     {
       label: "New folder",
       icon: <FolderPlus className="size-4" />,
@@ -960,10 +1016,19 @@ export function DriveScreen(props: DriveScreenProps) {
         }
         return;
       }
+      if (uploadDrop(event.dataTransfer, target)) return;
       const dropped = [...event.dataTransfer.files];
       if (dropped.length && onUpload) onUpload(dropped, target);
     },
   });
+
+  /** Uploads a dropped folder, tree and all. False when the drop holds only files. */
+  const uploadDrop = (data: DataTransfer, target: string): boolean => {
+    const tree = onUploadTree ? droppedTree(data) : null;
+    if (!tree) return false;
+    tree.then((picked) => onUploadTree!(picked, target), reportError);
+    return true;
+  };
 
   const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
   const dropHandlers = onUpload
@@ -980,6 +1045,7 @@ export function DriveScreen(props: DriveScreenProps) {
           if (!carriesFiles(event)) return;
           event.preventDefault();
           setDragging(false);
+          if (uploadDrop(event.dataTransfer, uploadFolder)) return;
           const files = [...event.dataTransfer.files];
           if (files.length) onUpload(files, uploadFolder);
         },
@@ -1306,6 +1372,20 @@ export function DriveScreen(props: DriveScreenProps) {
             // Cleared so that picking the same file again still fires a change.
             event.target.value = "";
             if (files.length) onUpload(files, uploadTarget.current);
+          }}
+        />
+      )}
+      {onUploadTree && (
+        <input
+          ref={folderPicker}
+          type="file"
+          hidden
+          // Picks a whole folder; each file then knows its path inside it.
+          {...{ webkitdirectory: "", directory: "" }}
+          onChange={(event) => {
+            const files = [...(event.target.files ?? [])];
+            event.target.value = "";
+            if (files.length) onUploadTree(fromFolderPicker(files), uploadTarget.current);
           }}
         />
       )}

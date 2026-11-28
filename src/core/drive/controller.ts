@@ -213,6 +213,23 @@ export function parentOf(path: string): string {
   return slash <= 0 ? "/" : path.slice(0, slash);
 }
 
+/**
+ * The folders in a relative path such as "Trip/Day 1/a.jpg" (the last segment
+ * is the file): ["Trip", "Day 1"]. Null when a segment can't be a folder name.
+ */
+export function relativeFolders(path: string, includesFile = true): string[] | null {
+  const segments = path.split("/").map((segment) => segment.trim()).filter(Boolean);
+  if (includesFile) segments.pop();
+  return segments.every((name) => cleanName(name) !== null && name !== "." && name !== "..") ? segments : null;
+}
+
+/** A file picked along with its place in a picked or dropped folder. */
+export interface TreeFile {
+  file: LocalFile;
+  /** Relative to the upload target, file name last: "Trip/Day 1/a.jpg". */
+  path: string;
+}
+
 /** A usable folder name: trimmed, not empty, no slashes, not "." or "..". */
 function folderNameOrThrow(input: string): string {
   const name = cleanName(input);
@@ -301,6 +318,38 @@ export class DriveController {
   /** Queues files for upload into `folder`. */
   upload = (files: LocalFile[], folder: string): void => {
     for (const file of files) this.enqueue(file, folder);
+    void this.pump();
+  };
+
+  /**
+   * Uploads a folder picked or dropped from the device into `folder`, keeping
+   * its folders: each is made first, so the tree shows at once, empty folders
+   * included (`emptyFolders`, relative like the files' paths). A folder that
+   * already exists is added to. Rejects with a DriveActionError.
+   */
+  uploadTree = async (files: TreeFile[], folder: string, emptyFolders: string[] = []): Promise<void> => {
+    await this.loading;
+    const wanted: string[] = [];
+    const place = (segments: string[]) => {
+      let path = folder;
+      for (const name of segments) {
+        path = joinPath(path, name);
+        if (!wanted.includes(path)) wanted.push(path);
+      }
+      return path;
+    };
+    const targets = files.map(({ file, path }) => {
+      const segments = relativeFolders(path);
+      if (!segments) throw new DriveActionError(`“${path}” has a folder name that can’t be used.`);
+      return { file, target: place(segments) };
+    });
+    for (const path of emptyFolders) {
+      const segments = relativeFolders(path, false);
+      if (segments) place(segments);
+    }
+    const missing = wanted.filter((path) => !this.catalog.hasFolder(path));
+    await this.record(missing.map((path): CatalogEntry => ({ op: "mkdir", path, at: this.now() })));
+    for (const { file, target } of targets) this.enqueue(file, target);
     void this.pump();
   };
 
@@ -479,19 +528,50 @@ export class DriveController {
   sendToChat = async (ids: string[], to: ChatTarget): Promise<void> => {
     const parts: SendPart[] = [];
     for (const item of ids.map((id) => this.item(id))) {
-      const stored = item.parts ?? [];
-      if (stored.length === 0) throw new DriveActionError(`“${item.name}” is a sample file with no contents.`);
-      const renamed = item.shared || (item.storedName !== undefined && item.storedName !== item.name);
-      stored.forEach((part, index) => {
-        parts.push({ messageId: part.messageId, name: item.name, renamed, index, count: stored.length });
-      });
+      if (!item.parts?.length) throw new DriveActionError(`“${item.name}” is a sample file with no contents.`);
+      parts.push(...this.partsToSend(item));
     }
+    await this.send(to, parts);
+  };
+
+  /**
+   * Sends a folder to a Telegram chat: every file in it and in its folders,
+   * each labelled with where it sits, so the recipient's CloudGram can put the
+   * folder back together. Archived and trashed files stay behind, as they're
+   * hidden in the folder. Rejects with a DriveActionError.
+   */
+  sendFolderToChat = async (path: string, to: ChatTarget): Promise<void> => {
+    const base = parentOf(path);
+    const files = this.state.items
+      .filter((item) => !item.shared && !item.vault && !item.trashed && !item.archived && item.parts?.length)
+      .filter((item) => isWithin(item.folderPath, path))
+      // Folder by folder, so the recipient sees them in order.
+      .sort((a, b) => a.folderPath.localeCompare(b.folderPath) || a.name.localeCompare(b.name));
+    if (files.length === 0) throw new DriveActionError("There are no files in this folder to send.");
+    const parts = files.flatMap((item) => this.partsToSend(item, item.folderPath.slice(base === "/" ? 1 : base.length + 1)));
+    await this.send(to, parts);
+  };
+
+  private partsToSend(item: DriveItem, folder?: string): SendPart[] {
+    const stored = item.parts ?? [];
+    const renamed = item.shared || (item.storedName !== undefined && item.storedName !== item.name);
+    return stored.map((part, index) => ({
+      messageId: part.messageId,
+      name: item.name,
+      renamed,
+      index,
+      count: stored.length,
+      ...(folder && { folder }),
+    }));
+  }
+
+  private async send(to: ChatTarget, parts: SendPart[]): Promise<void> {
     try {
       await this.chats().send(to, parts);
     } catch (error) {
       throw new DriveActionError(describeTransferError(error));
     }
-  };
+  }
 
   private chats() {
     if (!this.storage.chats) throw new DriveActionError("Sending to chats isn’t available here.");
@@ -1053,6 +1133,7 @@ export class DriveController {
         modifiedAt: file.sentAt,
         owner: file.from,
         shared: true,
+        ...(file.folder && { sharedFolder: file.folder }),
         parts: file.parts,
       }));
       this.set({ shared: { status: "ready", error: null } });
@@ -1063,7 +1144,8 @@ export class DriveController {
   };
 
   /**
-   * Copies files shared with the user into their own drive, in `folder`.
+   * Copies files shared with the user into their own drive, in `folder`;
+   * files sent as part of a folder go into that folder there, rebuilt.
    * Instant whatever the size. Rejects with a DriveActionError.
    */
   keepShared = async (ids: string[], folder: string): Promise<void> => {
@@ -1084,7 +1166,7 @@ export class DriveController {
           name: item.name,
           size: item.size,
           type: item.type ?? "",
-          folder,
+          folder: (relativeFolders(item.sharedFolder ?? "", false) ?? []).reduce(joinPath, folder),
           at: this.now(),
           parts: parts.map((part, index) => ({ messageId: messageIds[index], size: part.size })),
         },

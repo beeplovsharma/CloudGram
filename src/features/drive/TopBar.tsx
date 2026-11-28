@@ -1,4 +1,4 @@
-import { FolderPlus, Menu, Moon, Plus, Search, Sun, Upload } from "lucide-react";
+import { FolderPlus, FolderUp, Menu, Moon, Plus, Search, Sun, Upload } from "lucide-react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
@@ -9,6 +9,7 @@ import { MENU_GLIDE, MENU_OPTIONS } from "./menus";
 /** An action left undefined is shown disabled. */
 export interface NewMenuActions {
   onUpload?: () => void;
+  onUploadFolder?: () => void;
   onNewFolder?: () => void;
   note?: string;
 }
@@ -93,6 +94,10 @@ export function TopBar({ query, onQuery, dark, onToggleTheme, onOpenMenu, newMen
           <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onUpload} onSelect={newMenu.onUpload}>
             <Upload className="size-4" />
             Upload files
+          </DropdownMenu.Item>
+          <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onUploadFolder} onSelect={newMenu.onUploadFolder}>
+            <FolderUp className="size-4" />
+            Upload folder
           </DropdownMenu.Item>
           <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onNewFolder} onSelect={newMenu.onNewFolder}>
             <FolderPlus className="size-4" />

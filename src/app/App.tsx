@@ -96,6 +96,9 @@ function Drive({ preferences }: { preferences: Preferences }) {
           : "Files over 2000 MB are stored in several parts.",
       }}
       onUpload={(files, folder) => drive.upload(files.map(fromBrowserFile), folder)}
+      onUploadFolder={(files, folder, emptyFolders) =>
+        drive.uploadTree(files.map(({ file, path }) => ({ file: fromBrowserFile(file), path })), folder, emptyFolders)
+      }
       uploads={state.uploads}
       downloads={state.downloads}
       onDownload={drive.download}
@@ -121,6 +124,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
               search: drive.searchChats,
               send: drive.sendToChat,
               keep: drive.keepShared,
+              sendFolder: drive.sendFolderToChat,
               refresh: () => void drive.loadShared(),
               status: state.shared.status,
               error: state.shared.error,

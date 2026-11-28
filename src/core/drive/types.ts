@@ -12,6 +12,8 @@ export interface DriveItem {
   owner?: string;
   /** Sent to the user by someone else; lives in their chat, not the drive. */
   shared?: boolean;
+  /** For a shared file sent as part of a folder: its place in it, as "Trip/Day 1". */
+  sharedFolder?: string;
   /** Encrypted in the vault; listed only while it's unlocked. */
   vault?: boolean;
   starred?: boolean;

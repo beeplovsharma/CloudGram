@@ -104,6 +104,11 @@ export interface SendPart {
   /** 0-based, for files stored in several parts. */
   index: number;
   count: number;
+  /**
+   * Where the file sits within a shared folder, as "Trip/Day 1" (the shared
+   * folder's own name first). Absent when files are sent on their own.
+   */
+  folder?: string;
 }
 
 /** A file someone sent to the user from their CloudGram. */
@@ -120,6 +125,8 @@ export interface ReceivedFile {
   sentAt: number;
   /** Parts in order; their message ids work with FileStore like stored ones. */
   parts: { messageId: number; size: number }[];
+  /** Its place in a folder that was sent, as "Trip/Day 1". */
+  folder?: string;
 }
 
 /**

@@ -950,6 +950,79 @@ describe("sharing", () => {
   });
 });
 
+describe("folders from the device", () => {
+  it("uploads a folder with its tree, empty folders included, adding to one that exists", async () => {
+    const { drive } = setup();
+    await drive.load();
+    await drive.createFolder("/", "Work");
+    await drive.createFolder("/Work", "Trip");
+    await drive.uploadTree(
+      [
+        { file: localFile("a.jpg", 3), path: "Trip/a.jpg" },
+        { file: localFile("b.jpg", 4), path: "Trip/Day 1/b.jpg" },
+        { file: localFile("c.txt", 5), path: "Trip/Day 1/Notes/c.txt" },
+      ],
+      "/Work",
+      ["Trip/Empty"]
+    );
+    // The folders are there before any file finishes.
+    expect([...drive.getState().folders].sort()).toEqual(["/Work", "/Work/Trip", "/Work/Trip/Day 1", "/Work/Trip/Day 1/Notes", "/Work/Trip/Empty"]);
+    await settled(drive);
+    const where = Object.fromEntries(drive.getState().items.map((item) => [item.name, item.folderPath]));
+    expect(where).toEqual({ "a.jpg": "/Work/Trip", "b.jpg": "/Work/Trip/Day 1", "c.txt": "/Work/Trip/Day 1/Notes" });
+  });
+
+  it("refuses a path with a folder that can't be named", async () => {
+    const { drive } = setup();
+    await drive.load();
+    await expect(drive.uploadTree([{ file: localFile("x", 1), path: "Trip/../x" }], "/")).rejects.toBeInstanceOf(DriveActionError);
+    expect(drive.getState().uploads).toEqual([]);
+  });
+});
+
+describe("sharing folders", () => {
+  it("sends every file in a folder and its folders, each with its place in it", async () => {
+    const storage = createMemoryStorage();
+    const { drive } = setup(storage);
+    await drive.load();
+    await drive.uploadTree(
+      [
+        { file: localFile("a.jpg", 3), path: "Trip/a.jpg" },
+        { file: localFile("b.jpg", 4), path: "Trip/Day 1/b.jpg" },
+        { file: localFile("hidden.txt", 1), path: "Trip/hidden.txt" },
+      ],
+      "/Work"
+    );
+    drive.upload([localFile("outside.txt", 2)], "/Work");
+    await settled(drive);
+    const hidden = drive.getState().items.find((item) => item.name === "hidden.txt")!;
+    await drive.archive([hidden.id]);
+    const [, alex] = await drive.recentChats();
+
+    await drive.sendFolderToChat("/Work/Trip", alex);
+    expect(storage.sent.map(({ part }) => [part.name, part.folder])).toEqual([
+      ["a.jpg", "Trip"],
+      ["b.jpg", "Trip/Day 1"],
+    ]);
+    await drive.createFolder("/", "Empty");
+    await expect(drive.sendFolderToChat("/Empty", alex)).rejects.toThrow("no files");
+  });
+
+  it("puts files received with a folder back into it when kept", async () => {
+    const data = new TextEncoder().encode("hi");
+    const storage = createMemoryStorage({
+      inbox: [{ name: "b.jpg", type: "image/jpeg", from: "Sam", sentAt: 5, data, folder: "Trip/Day 1" }],
+    });
+    const { drive } = setup(storage);
+    await drive.load();
+    await vi.waitFor(() => expect(drive.getState().shared.status).toBe("ready"));
+    const [shared] = drive.getState().items;
+    expect(shared).toMatchObject({ name: "b.jpg", sharedFolder: "Trip/Day 1", folderPath: "/" });
+    await drive.keepShared([shared.id], "/Inbox");
+    expect(drive.getState().items.find((item) => !item.shared)).toMatchObject({ name: "b.jpg", folderPath: "/Inbox/Trip/Day 1" });
+  });
+});
+
 describe("pausing downloads", () => {
   /** A slow drive holding one 50 KB file whose byte i is i % 251, in 1 KB chunks. */
   async function slowFile() {

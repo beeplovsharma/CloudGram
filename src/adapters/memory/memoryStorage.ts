@@ -7,7 +7,7 @@ export interface MemoryStorageOptions {
   /** Pretend upload speed, for demo mode. 0 sends instantly. */
   bytesPerSecond?: number;
   /** Files other people "sent", shown under Shared. */
-  inbox?: { name: string; type: string; from: string; sentAt: number; data: Uint8Array }[];
+  inbox?: { name: string; type: string; from: string; sentAt: number; data: Uint8Array; folder?: string }[];
 }
 
 export interface MemoryStorage extends StorageChannel {
@@ -57,6 +57,7 @@ export function createMemoryStorage({
       from: file.from,
       sentAt: file.sentAt,
       parts: [{ messageId, size: file.data.length }],
+      ...(file.folder && { folder: file.folder }),
     };
   });
   const stored = (id: number) => messages.get(id) ?? elsewhere.get(id);

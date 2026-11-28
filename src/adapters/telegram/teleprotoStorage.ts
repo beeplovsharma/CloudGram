@@ -58,6 +58,8 @@ const THUMBNAIL_BATCH = 100;
 const THUMBNAIL_DOWNLOADS = 4;
 /** Marks files sent from CloudGram, so the recipient's CloudGram can find them. */
 export const SHARE_TAG = "#CloudGram";
+/** Starts the caption line saying where a file sent with its folder sits in it: "📁 Trip/Day 1". */
+export const FOLDER_LINE = "📁 ";
 const RECENT_CHATS = 40;
 const SEARCH_RESULTS = 20;
 /** Shared files looked at, newest first. */
@@ -679,9 +681,11 @@ export function createTeleprotoStorage(
       const client = await connected();
       for (const part of parts) {
         const lines: string[] = [];
-        if (part.renamed || part.count > 1) {
+        // A file in a folder always carries its name first, so older versions still read the name right.
+        if (part.renamed || part.count > 1 || part.folder) {
           lines.push(part.count > 1 ? `${part.name} · part ${part.index + 1} of ${part.count}` : part.name);
         }
+        if (part.folder) lines.push(FOLDER_LINE + part.folder);
         lines.push(SHARE_TAG);
         await sendDocument(client, peer, part.messageId, lines.join("\n"));
       }
@@ -772,8 +776,11 @@ export function createTeleprotoStorage(
       const document = media.document;
       const fileName =
         document.attributes.find((a): a is Api.DocumentAttributeFilename => a instanceof Api.DocumentAttributeFilename)?.fileName ?? "file";
-      const firstLine = message.message.split("\n")[0];
-      const labelled = firstLine === SHARE_TAG ? null : firstLine;
+      const lines = message.message.split("\n");
+      const firstLine = lines[0];
+      const labelled = firstLine === SHARE_TAG || firstLine.startsWith(FOLDER_LINE) ? null : firstLine;
+      const folderLine = lines.find((line) => line.startsWith(FOLDER_LINE));
+      const folder = folderLine ? cleanFolder(folderLine.slice(FOLDER_LINE.length)) : null;
       const split = labelled ? /^(.*) · part (\d+) of (\d+)$/.exec(labelled) : null;
       const name = split ? split[1] : (labelled ?? fileName);
       const index = split ? Number(split[2]) - 1 : 0;
@@ -781,7 +788,7 @@ export function createTeleprotoStorage(
       const senderKey = peerKey(message.fromId) ?? chatKey;
       const part = { messageId: foreignId(peerInput, chatKey, message.id), size: Number(document.size) };
       documents.set(part.messageId, { media, at: now() });
-      const groupKey = `${chatKey}|${senderKey}|${name}|${count}`;
+      const groupKey = `${chatKey}|${senderKey}|${folder ?? ""}|${name}|${count}`;
       if (index === 0) {
         pending.set(groupKey, {
           file: {
@@ -792,6 +799,7 @@ export function createTeleprotoStorage(
             from: names.get(senderKey) ?? "Someone",
             sentAt: message.date * 1000,
             parts: [],
+            ...(folder && { folder }),
           },
           next: 0,
           count,
@@ -808,6 +816,13 @@ export function createTeleprotoStorage(
       }
     }
     return files.sort((a, b) => b.sentAt - a.sentAt);
+  }
+
+  /** A folder path from a caption, as "Trip/Day 1", or null when it isn't one. */
+  function cleanFolder(text: string): string | null {
+    const segments = text.split("/").map((segment) => segment.trim());
+    const ok = segments.length > 0 && segments.every((name) => name !== "" && name !== "." && name !== ".." && name.length <= 255);
+    return ok ? segments.join("/") : null;
   }
 
   /** Posts a stored document again, into `to`. Resolves to the new message's id. */
