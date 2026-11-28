@@ -2,7 +2,7 @@ import { Clock, Folder, Star, Trash2, Users, type LucideIcon } from "lucide-reac
 import type { Section } from "@/core/drive/types";
 
 export const SECTIONS: { id: Section; label: string; icon: LucideIcon }[] = [
-  { id: "my-files", label: "My files", icon: Folder },
+  { id: "my-files", label: "My Drive", icon: Folder },
   { id: "shared", label: "Shared", icon: Users },
   { id: "recent", label: "Recent", icon: Clock },
   { id: "starred", label: "Starred", icon: Star },

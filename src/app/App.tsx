@@ -79,6 +79,8 @@ function Drive({ preferences }: { preferences: Preferences }) {
       onRefresh={drive.load}
       theme={preferences.theme}
       onThemeChange={preferences.setTheme}
+      sidebarCollapsed={preferences.sidebarCollapsed}
+      onSidebarCollapsedChange={preferences.setSidebarCollapsed}
       view={preferences.view}
       onViewChange={preferences.setView}
       onLogout={authController.logout}

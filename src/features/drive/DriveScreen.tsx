@@ -78,6 +78,9 @@ export interface DriveScreenProps {
   onThemeChange: (theme: Theme, origin?: { x: number; y: number }) => void;
   view: ViewMode;
   onViewChange: (view: ViewMode) => void;
+  /** The desktop sidebar narrowed to icons. Ctrl+B or ⌘B toggles it. */
+  sidebarCollapsed?: boolean;
+  onSidebarCollapsedChange?: (collapsed: boolean) => void;
   onLogout?: () => void;
 }
 
@@ -102,6 +105,7 @@ export function DriveScreen(props: DriveScreenProps) {
   const { fileActions, onRefresh } = props;
   const { transfer = null, uploadSpeed = { choice: "auto", active: "standard" }, onUploadSpeedChange } = props;
   const { theme, onThemeChange, view, onViewChange, onLogout } = props;
+  const { sidebarCollapsed = false, onSidebarCollapsedChange } = props;
   const dark = theme === "dark";
   const [section, setSection] = useState<Section>("my-files");
   const [folder, setFolder] = useState(ROOT);
@@ -174,7 +178,7 @@ export function DriveScreen(props: DriveScreenProps) {
     if (section === "my-files" && isWithin(folder, from)) setFolder(to + folder.slice(from.length));
   };
 
-  const label = (path: string) => (path === ROOT ? "My files" : folderName(path));
+  const label = (path: string) => (path === ROOT ? "My Drive" : folderName(path));
 
   const startNewFolder = (parent: string) =>
     fileActions &&
@@ -360,6 +364,20 @@ export function DriveScreen(props: DriveScreenProps) {
       }
     : {};
 
+  // Ctrl+B / ⌘B collapses or expands the sidebar, except while typing.
+  useEffect(() => {
+    if (!onSidebarCollapsedChange) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "b" || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable='true']")) return;
+      event.preventDefault();
+      onSidebarCollapsedChange(!sidebarCollapsed);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sidebarCollapsed, onSidebarCollapsedChange]);
+
   useEffect(() => {
     if (!menuOpen) return;
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && setMenuOpen(false);
@@ -399,7 +417,12 @@ export function DriveScreen(props: DriveScreenProps) {
   return (
     <ThemeRoot.Provider value={themeRoot}>
     <div ref={setThemeRoot} className="cg flex h-dvh gap-4 overflow-hidden p-4">
-      <Sidebar {...sidebar} className="hidden lg:flex" />
+      <Sidebar
+        {...sidebar}
+        collapsed={sidebarCollapsed}
+        onCollapsedChange={onSidebarCollapsedChange}
+        className="hidden lg:flex"
+      />
       {menuOpen && (
         <div className="fixed inset-0 z-40 flex p-3 lg:hidden">
           <button
@@ -425,14 +448,14 @@ export function DriveScreen(props: DriveScreenProps) {
         <RightClickMenu items={backgroundMenu}>
         <main
           {...dropHandlers}
-          className={`relative min-h-0 flex-1 overflow-y-auto px-1 pb-4 lg:-ml-4 lg:pr-10 lg:pl-6 ${dragging ? "rounded-[32px] outline-2 outline-dashed outline-(--cg-accent) -outline-offset-4" : ""}`}
+          className={`relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-1 pb-4 lg:-ml-4 lg:pr-10 lg:pl-6 ${dragging ? "rounded-[32px] outline-2 outline-dashed outline-(--cg-accent) -outline-offset-4" : ""}`}
         >
           <div className="mt-6 flex min-h-[46px] items-center justify-between gap-3">
             <h1 className="min-w-0 truncate text-[22px] font-bold tracking-tight">
               {browsing && folder !== ROOT ? (
                 <>
                   <button type="button" onClick={() => open("my-files")} {...dropOnto(ROOT)} className={CRUMB}>
-                    My files
+                    My Drive
                   </button>
                   {trail.map((path) => (
                     <Fragment key={path}>

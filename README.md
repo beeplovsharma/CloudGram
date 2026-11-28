@@ -20,7 +20,7 @@ asks for the password `demo`.
 
 ## Sign-in
 
-    API ID ─► phone ─► code ─► password (if set) ─► allow storage channel ─► My files
+    API ID ─► phone ─► code ─► password (if set) ─► allow storage channel ─► My Drive
                 └────── QR code ──────┘
 
 - The flow is in `src/core/auth/controller.ts`; the Telegram calls are in

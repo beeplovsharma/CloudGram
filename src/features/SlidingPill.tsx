@@ -17,19 +17,28 @@ interface SlidingPillProps {
 }
 
 type Box = { x: number; y: number; width: number; height: number };
+/** A resize, such as the sidebar collapsing, moves the pill with its item at once. */
+const INSTANT = { duration: 0 };
 
 export function SlidingPill({ container, selector, watch, className }: SlidingPillProps) {
   const [box, setBox] = useState<Box | null>(null);
+  const [resizing, setResizing] = useState(false);
 
   useLayoutEffect(() => {
     const root = container.current;
     if (!root) return;
-    const measure = () => {
+    const measure = (fromResize: boolean) => {
       const item = root.querySelector<HTMLElement>(selector);
+      setResizing(fromResize);
       setBox(item ? { x: item.offsetLeft, y: item.offsetTop, width: item.offsetWidth, height: item.offsetHeight } : null);
     };
-    measure();
-    const resize = new ResizeObserver(measure);
+    measure(false);
+    // The observer also reports once on starting; that isn't a resize.
+    let started = false;
+    const resize = new ResizeObserver(() => {
+      if (started) measure(true);
+      started = true;
+    });
     resize.observe(root);
     return () => resize.disconnect();
   }, [container, selector, ...watch]);
@@ -41,7 +50,7 @@ export function SlidingPill({ container, selector, watch, className }: SlidingPi
       className={`pointer-events-none absolute top-0 left-0 ${className}`}
       initial={false}
       animate={box}
-      transition={GLIDE}
+      transition={resizing ? INSTANT : GLIDE}
     />
   );
 }

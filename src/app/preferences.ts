@@ -35,6 +35,16 @@ export function usePreferences() {
     "auto"
   );
 
+  const [sidebar, setSidebar] = useRemembered<"expanded" | "collapsed">(
+    "cloudgram.sidebar",
+    ["expanded", "collapsed"],
+    "expanded"
+  );
+  const setSidebarCollapsed = useCallback(
+    (collapsed: boolean) => setSidebar(collapsed ? "collapsed" : "expanded"),
+    [setSidebar]
+  );
+
   // A layout effect, so the class is in place by the time `flushSync` returns below.
   useLayoutEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -65,5 +75,14 @@ export function usePreferences() {
     [setTheme]
   );
 
-  return { theme, setTheme: changeTheme, view, setView, uploadSpeed, setUploadSpeed };
+  return {
+    theme,
+    setTheme: changeTheme,
+    view,
+    setView,
+    uploadSpeed,
+    setUploadSpeed,
+    sidebarCollapsed: sidebar === "collapsed",
+    setSidebarCollapsed,
+  };
 }

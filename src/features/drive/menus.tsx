@@ -223,7 +223,7 @@ export function FolderPickerDialog(props: { pick: FolderPick | null; folders: st
                 className={`relative flex h-9 w-full items-center gap-2 rounded-xl pr-3 text-left text-sm disabled:opacity-40 ${selected ? "bg-(--cg-nav-active) font-semibold text-(--cg-accent-text)" : ""}`}
               >
                 {path === ROOT ? <Home className="size-4 shrink-0" /> : <Folder className="size-4 shrink-0" />}
-                <span className="truncate">{path === ROOT ? "My files" : folderName(path)}</span>
+                <span className="truncate">{path === ROOT ? "My Drive" : folderName(path)}</span>
                 {path === pick.from && <span className="ml-auto text-xs text-(--cg-faint)">current</span>}
               </button>
             );
