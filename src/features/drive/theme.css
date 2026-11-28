@@ -190,12 +190,23 @@ button.cg-panel.cg-panel:hover {
   --cg-glass-base: var(--cg-shadow);
 }
 
-.cg .cg-glass-hover.cg-glass-hover:is(:hover, [data-highlighted], [data-state="open"]):not([data-disabled], :disabled) {
+.cg .cg-glass-hover.cg-glass-hover:is([data-highlighted], [data-state="open"]):not([data-disabled], :disabled) {
   box-shadow:
     inset 0 1px 0 var(--cg-glass-shine),
     inset 0 0 0 1px var(--cg-glass-edge),
     inset 0 0 0 100vmax var(--cg-glass-tint),
     var(--cg-glass-base);
+}
+
+/* Hover only where there is a pointer to hover with; on touch, :hover sticks after a tap. */
+@media (hover: hover) {
+  .cg .cg-glass-hover.cg-glass-hover:hover:not([data-disabled], :disabled) {
+    box-shadow:
+      inset 0 1px 0 var(--cg-glass-shine),
+      inset 0 0 0 1px var(--cg-glass-edge),
+      inset 0 0 0 100vmax var(--cg-glass-tint),
+      var(--cg-glass-base);
+  }
 }
 
 /*
@@ -212,7 +223,8 @@ button.cg-panel.cg-panel:hover {
 }
 
 /* Hovering a selected file deepens it a touch rather than losing the selection. */
-.cg .cg-glass-hover.cg-glass-hover[data-selected]:is(:hover, [data-highlighted], [data-state="open"]):not([data-disabled], :disabled) {
+.cg .cg-glass-hover.cg-glass-hover[data-selected]:is([data-highlighted], [data-state="open"]):not([data-disabled], :disabled),
+.cg .cg-glass-hover.cg-glass-hover.cg-glass-hover[data-selected]:hover:not([data-disabled], :disabled) {
   box-shadow:
     inset 0 1px 0 var(--cg-glass-shine),
     inset 0 0 0 1.5px var(--cg-accent),
@@ -338,5 +350,45 @@ button.cg-panel.cg-panel:hover {
 
   .cg :where(button):not(:disabled):active {
     scale: none;
+  }
+}
+
+/* Long-press opens our menu; keep iOS from also offering its own. */
+.cg [data-file-id] {
+  -webkit-touch-callout: none;
+}
+
+/* Taps answer at once, without the grey flash mobile browsers add. */
+.cg button,
+.cg [data-file-id] {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/*
+ * Phones: menus open as a sheet along the bottom, in thumb reach, rather than
+ * beside the finger, where a long-press mid-screen leaves no room either side.
+ * Radix positions menus with inline styles, hence !important.
+ */
+@media (max-width: 639px) {
+  [data-radix-popper-content-wrapper]:has(> .cg-menu[role="menu"]) {
+    position: fixed !important;
+    inset: auto 0.75rem calc(0.75rem + env(safe-area-inset-bottom)) 0.75rem !important;
+    transform: none !important;
+    min-width: 0 !important;
+    z-index: 60 !important;
+  }
+
+  .cg-menu[role="menu"] {
+    width: auto;
+    max-height: 70dvh;
+    overflow-y: auto;
+    transform-origin: bottom center !important;
+  }
+}
+
+/* Fingers need taller rows than a mouse does. */
+@media (pointer: coarse) {
+  .cg-menu [role^="menuitem"] {
+    min-height: 2.75rem;
   }
 }

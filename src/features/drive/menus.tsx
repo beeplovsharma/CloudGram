@@ -37,7 +37,17 @@ export function RightClickMenu({ items, children }: { items: (MenuEntry | null)[
   const glide = useGlide(MENU_OPTIONS, MENU_GLIDE);
   return (
     <ContextMenu.Root>
-      <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
+      <ContextMenu.Trigger
+        asChild
+        // Menus nest (a file's inside the list's). A touch press starts a
+        // long-press timer in every trigger it reaches, so the innermost keeps
+        // it to itself; otherwise both menus open at once.
+        onPointerDown={(event) => {
+          if (event.pointerType === "touch") event.stopPropagation();
+        }}
+      >
+        {children}
+      </ContextMenu.Trigger>
       <ContextMenu.Portal container={root}>
         <ContextMenu.Content ref={glide.ref} className={MENU} collisionPadding={8}>
           {glide.pill}
@@ -188,7 +198,7 @@ export function SendDialog({ request, onClose }: { request: SendRequest | null; 
             placeholder="Name, @username or +phone number"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-(--cg-faint)"
+            className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-(--cg-faint) sm:text-sm"
           />
         </label>
         <div ref={glide.ref} role="listbox" aria-label="Chats" className="relative mt-3 max-h-[40dvh] min-h-24 overflow-y-auto rounded-2xl border border-(--cg-line) p-1">
@@ -310,7 +320,7 @@ export function NameDialog({ request, onClose }: { request: NameRequest | null; 
           value={value}
           maxLength={255}
           onChange={(event) => setValue(event.target.value)}
-          className="mt-4 h-11 w-full rounded-full border border-(--cg-line) bg-(--cg-field) px-4 text-sm outline-none focus:border-(--cg-accent)"
+          className="mt-4 h-11 w-full rounded-full border border-(--cg-line) bg-(--cg-field) px-4 text-base outline-none focus:border-(--cg-accent) sm:text-sm"
         />
         <Footer busy={busy} error={error} label={request?.confirmLabel ?? "Save"} onClose={onClose} disabled={!value.trim()} />
       </form>

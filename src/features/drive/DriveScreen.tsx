@@ -3,6 +3,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type Po
 import {
   Archive,
   ArchiveRestore,
+  CheckSquare,
   Copy,
   Download,
   FolderInput,
@@ -190,6 +191,11 @@ export function DriveScreen(props: DriveScreenProps) {
   /** Where a Shift+click range starts: the last file clicked on its own. */
   const anchor = useRef<string | null>(null);
   const mainRef = useRef<HTMLElement>(null);
+  /**
+   * A mouse or pen. On touch screens, dragging a row would hijack long-press,
+   * which opens the menu there; moving goes through Move to… instead.
+   */
+  const finePointer = useMemo(() => typeof matchMedia !== "function" || matchMedia("(pointer: fine)").matches, []);
   /** The selection box being drawn, in viewport coordinates. */
   const [box, setBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   /** What is being dragged inside the drive. Drag data can't be read until the drop. */
@@ -305,7 +311,10 @@ export function DriveScreen(props: DriveScreenProps) {
   const clearSelection = () => setSelected(new Set());
 
   /** A click on a file: select it alone (and open media), toggle it, or select a range. */
-  const pick = (file: DriveItem, { toggle, range }: PickKeys) => {
+  const pick = (file: DriveItem, keys: PickKeys) => {
+    // On a phone, once something is selected, each tap adds or removes a file.
+    const toggle = keys.toggle || (keys.touch && selected.size > 0);
+    const { range } = keys;
     const from = range && anchor.current ? files.findIndex((f) => f.id === anchor.current) : -1;
     const to = files.findIndex((f) => f.id === file.id);
     if (from >= 0 && to >= 0) {
@@ -462,7 +471,8 @@ export function DriveScreen(props: DriveScreenProps) {
   const startMarquee = (event: ReactPointerEvent<HTMLElement>) => {
     const main = mainRef.current;
     const target = event.target as HTMLElement;
-    if (event.button !== 0 || !main) return;
+    // A finger on empty space scrolls; selecting by touch goes through long-press.
+    if (event.button !== 0 || !main || event.pointerType !== "mouse") return;
     // Menus and dialogs render elsewhere in the page, but React still bubbles
     // their presses through here. Treating a menu click as a click on empty
     // space would clear the selection, and swap the menu, under the pointer.
@@ -512,12 +522,14 @@ export function DriveScreen(props: DriveScreenProps) {
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       cancelAnimationFrame(scroller);
       setBox(null);
       if (!drawing && !additive) clearSelection();
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   // ⌘A / Ctrl+A selects every file in view, Delete trashes the selection, Esc clears it.
@@ -552,9 +564,18 @@ export function DriveScreen(props: DriveScreenProps) {
       hint: blocked && file.parts?.length ? "Too large" : undefined,
       onSelect: onDownload ? () => startDownload(file.id) : undefined,
     };
-    const open: MenuEntry[] = openFile && canOpen(file)
-      ? [{ label: "Open", icon: <Play className="size-4" />, onSelect: () => openFile(file) }]
-      : [];
+    const open: MenuEntry[] = [
+      ...(openFile && canOpen(file) ? [{ label: "Open", icon: <Play className="size-4" />, onSelect: () => openFile(file) }] : []),
+      {
+        // How selecting starts on a phone: long-press, Select, then tap more.
+        label: "Select",
+        icon: <CheckSquare className="size-4" />,
+        onSelect: () => {
+          anchor.current = file.id;
+          setSelected((current) => new Set([...current, file.id]));
+        },
+      },
+    ];
     const share = sharingEntries([file]);
     if (file.shared || !fileActions) return [...open, download, ...share];
     const ids = [file.id];
@@ -847,7 +868,10 @@ export function DriveScreen(props: DriveScreenProps) {
 
   return (
     <ThemeRoot.Provider value={themeRoot}>
-    <div ref={setThemeRoot} className="cg flex h-dvh gap-4 overflow-hidden p-4">
+    <div
+      ref={setThemeRoot}
+      className="cg flex h-dvh gap-4 overflow-hidden p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4"
+    >
       <Sidebar
         {...sidebar}
         collapsed={sidebarCollapsed}
@@ -881,12 +905,17 @@ export function DriveScreen(props: DriveScreenProps) {
           ref={mainRef}
           onPointerDown={startMarquee}
           {...dropHandlers}
-          className={`relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-1 pb-4 lg:-ml-4 lg:pr-10 lg:pl-6 ${dragging ? "rounded-[32px] outline-2 outline-dashed outline-(--cg-accent) -outline-offset-4" : ""}`}
+          className={`relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-1 pb-4 lg:-ml-4 lg:pr-10 lg:pl-6 ${selectedFiles.length ? "max-sm:pb-24" : ""} ${dragging ? "rounded-[32px] outline-2 outline-dashed outline-(--cg-accent) -outline-offset-4" : ""}`}
         >
           <div className="mt-6 flex min-h-[46px] items-center justify-between gap-3">
-            {selectedFiles.length > 0 ? (
-              <div role="toolbar" aria-label="Selected files" className="cg-panel flex h-11 min-w-0 items-center gap-1 rounded-full pr-1.5 pl-1">
-                <button type="button" aria-label="Clear selection" onClick={clearSelection} className="grid size-9 shrink-0 place-items-center rounded-full text-(--cg-muted) hover:bg-(--cg-hover) hover:text-(--cg-text)">
+            {selectedFiles.length > 0 && (
+              // In the header on wider screens; along the bottom, in thumb reach, on phones.
+              <div
+                role="toolbar"
+                aria-label="Selected files"
+                className="cg-panel cg-menu flex h-11 min-w-0 items-center gap-1 rounded-full pr-1.5 pl-1 max-sm:fixed max-sm:inset-x-3 max-sm:bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-sm:z-40 max-sm:h-14 max-sm:overflow-x-auto"
+              >
+                <button type="button" aria-label="Clear selection" onClick={clearSelection} className="grid size-9 shrink-0 place-items-center rounded-full text-(--cg-muted) hover:bg-(--cg-hover) hover:text-(--cg-text) pointer-coarse:size-11">
                   <X className="size-4" />
                 </button>
                 <span className="mr-2 shrink-0 text-sm font-semibold tabular-nums" aria-live="polite">
@@ -899,14 +928,14 @@ export function DriveScreen(props: DriveScreenProps) {
                     title={entry.label}
                     aria-label={entry.label}
                     onClick={entry.onSelect}
-                    className={`grid size-9 shrink-0 place-items-center rounded-full hover:bg-(--cg-hover) ${entry.label === "Delete forever" ? "text-(--cg-danger)" : "text-(--cg-muted) hover:text-(--cg-text)"}`}
+                    className={`grid size-9 shrink-0 place-items-center rounded-full hover:bg-(--cg-hover) pointer-coarse:size-11 ${entry.label === "Delete forever" ? "text-(--cg-danger)" : "text-(--cg-muted) hover:text-(--cg-text)"}`}
                   >
                     {entry.icon}
                   </button>
                 ))}
               </div>
-            ) : (
-            <h1 className="min-w-0 truncate text-[22px] font-bold tracking-tight">
+            )}
+            <h1 className={`min-w-0 truncate text-[22px] font-bold tracking-tight ${selectedFiles.length > 0 ? "sm:hidden" : ""}`}>
               {browsing && folder !== ROOT ? (
                 <>
                   <button type="button" onClick={() => open("my-files")} {...dropOnto(ROOT)} className={CRUMB}>
@@ -931,7 +960,6 @@ export function DriveScreen(props: DriveScreenProps) {
                 sectionLabel(section)
               )}
             </h1>
-            )}
 
             {section === "trash" && !searching && files.length > 0 && fileActions && selectedFiles.length === 0 && (
               <button
@@ -981,7 +1009,7 @@ export function DriveScreen(props: DriveScreenProps) {
                 folders={folders}
                 onOpen={openFolder}
                 itemProps={(summary) => ({
-                  draggable: Boolean(fileActions),
+                  draggable: Boolean(fileActions) && finePointer,
                   onDragStart: dragFrom({ kind: "folder", path: summary.path }),
                   onDragEnd: dragEnd,
                   ...dropOnto(summary.path),
@@ -1019,7 +1047,7 @@ export function DriveScreen(props: DriveScreenProps) {
                     anchor.current = file.id;
                     setSelected(new Set([file.id]));
                   },
-                  ...(fileActions && !file.trashed && !file.shared
+                  ...(fileActions && !file.trashed && !file.shared && finePointer
                     ? {
                         draggable: true,
                         // Dragging a selected file takes the whole selection along.
@@ -1085,7 +1113,7 @@ export function DriveScreen(props: DriveScreenProps) {
           <m.div
             key={notice.text}
             role={notice.error ? "alert" : "status"}
-            className={`cg-panel cg-menu fixed bottom-4 left-1/2 z-40 flex max-w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 items-center gap-4 rounded-full px-5 py-2.5 text-sm ${notice.error ? "text-(--cg-danger)" : ""}`}
+            className={`cg-panel cg-menu fixed left-1/2 z-50 flex w-max max-w-[min(420px,calc(100vw-1.5rem))] -translate-x-1/2 items-center gap-4 rounded-full px-5 py-2.5 text-sm max-sm:top-[calc(4.75rem+env(safe-area-inset-top))] sm:bottom-4 ${notice.error ? "text-(--cg-danger)" : ""}`}
             initial={{ opacity: 0, y: 16, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.97 }}

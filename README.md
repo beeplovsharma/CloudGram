@@ -91,6 +91,15 @@ account sees the same drive.
   the document into their own storage channel and catalogs it. Shared files
   don't count towards storage. Anyone can see the tag in the chat, and
   removing the message from the chat removes it from their Shared.
+- **Phones and touch:** below 640 px the list drops its columns and shows
+  size, date and owner under each name, New becomes a round + button, menus
+  open as a sheet along the bottom, and the selection bar and transfers
+  panel sit at the bottom, clear of the home indicator. Long-press a file for
+  its menu; Select there starts a selection, and each tap then adds or
+  removes a file. The selection box and dragging are for a mouse or pen only,
+  so a finger scrolls and long-presses as expected. The viewer changes file
+  with a sideways swipe. Text fields use 16 px type on phones, as iOS zooms
+  into smaller ones, and hover effects apply only where there is a pointer.
 - **Drag and drop:** drag a file or folder onto a folder card or a breadcrumb
   to move it there. Files dragged in from the computer upload into the folder
   they're dropped on, or into the open folder when dropped elsewhere.

@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Download, Pause, Play, RotateCw, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
@@ -135,7 +135,7 @@ function SpeedMenu(props: {
 }
 
 const ICON_BUTTON =
-  "grid size-8 shrink-0 place-items-center rounded-full text-(--cg-muted) hover:bg-(--cg-hover) hover:text-(--cg-text) disabled:pointer-events-none disabled:opacity-40";
+  "grid size-8 shrink-0 place-items-center rounded-full text-(--cg-muted) hover:bg-(--cg-hover) hover:text-(--cg-text) disabled:pointer-events-none disabled:opacity-40 pointer-coarse:size-10";
 
 const isActive = (task: UploadTask) =>
   task.status === "queued" || task.status === "uploading" || task.status === "saving";
@@ -322,6 +322,8 @@ export function UploadPanel(props: UploadPanelProps) {
 }
 
 function Panel({ uploads, downloads = [], transfer, speed, onSpeedChange, ...actions }: UploadPanelProps) {
+  /** Folded down to its header, out of the way of the files. */
+  const [collapsed, setCollapsed] = useState(false);
   const active = uploads.filter(isActive);
   const pausedDownloads = downloads.filter((t) => t.status === "paused");
   const paused = [...uploads.filter((t) => t.status === "paused"), ...pausedDownloads];
@@ -351,14 +353,24 @@ function Panel({ uploads, downloads = [], transfer, speed, onSpeedChange, ...act
   return (
     <m.section
       aria-label="Transfers"
-      className="cg-panel cg-menu fixed right-4 bottom-4 z-30 flex max-h-[50dvh] w-[min(380px,calc(100vw-2rem))] flex-col rounded-[24px] p-2"
+      // Corner card on wider screens; across the bottom, above the home indicator, on phones.
+      className="cg-panel cg-menu fixed right-4 bottom-4 z-30 flex max-h-[50dvh] w-[min(380px,calc(100vw-2rem))] flex-col rounded-[24px] p-2 max-sm:inset-x-3 max-sm:right-3 max-sm:bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-sm:max-h-[45dvh] max-sm:w-auto"
       initial={{ opacity: 0, y: 24, scale: 0.97 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 16, scale: 0.98 }}
       transition={GLIDE}
     >
-      <header className="flex items-center gap-2 py-1 pr-1 pl-3">
-        <h2 className="text-sm font-semibold">{title}</h2>
+      <header className="flex items-center gap-1 py-1 pr-1 pl-1">
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? "Show transfers" : "Hide transfers"}
+          onClick={() => setCollapsed((value) => !value)}
+          className={`${ICON_BUTTON} shrink-0`}
+        >
+          <ChevronDown className={`size-4 transition-transform duration-200 ${collapsed ? "rotate-180" : ""}`} />
+        </button>
+        <h2 className="min-w-0 truncate text-sm font-semibold">{title}</h2>
         <span className="ml-auto" />
         {onSpeedChange ? (
           <SpeedMenu speed={speed} onSpeedChange={onSpeedChange} transfer={transfer} bulk={bulk} />
@@ -370,7 +382,7 @@ function Panel({ uploads, downloads = [], transfer, speed, onSpeedChange, ...act
           ))
         )}
       </header>
-      <ul className="min-h-0 overflow-y-auto">
+      <ul className={`min-h-0 overflow-y-auto overscroll-contain ${collapsed ? "hidden" : ""}`}>
         <AnimatePresence initial={false}>
         {downloads.map((task) => (
           <TransferRow

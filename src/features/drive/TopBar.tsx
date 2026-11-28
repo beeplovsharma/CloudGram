@@ -46,7 +46,8 @@ export function TopBar({ query, onQuery, dark, onToggleTheme, onOpenMenu, newMen
           placeholder="Search"
           value={query}
           onChange={(event) => onQuery(event.target.value)}
-          className="w-full min-w-0 bg-transparent text-sm outline-none! placeholder:text-(--cg-faint)"
+          // 16px on phones: iOS zooms the page into any smaller field.
+          className="w-full min-w-0 bg-transparent text-base outline-none! placeholder:text-(--cg-faint) sm:text-sm"
         />
       </label>
 
@@ -78,10 +79,12 @@ export function TopBar({ query, onQuery, dark, onToggleTheme, onOpenMenu, newMen
         <DropdownMenu.Trigger asChild>
           <button
             type="button"
-            className="cg-glow flex h-11 shrink-0 items-center gap-2 rounded-full bg-(--cg-accent) px-[21px] text-sm font-semibold text-(--cg-on-accent) hover:brightness-105"
+            aria-label="New"
+            className="cg-glow flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-(--cg-accent) px-0 text-sm font-semibold text-(--cg-on-accent) hover:brightness-105 max-sm:w-11 sm:px-[21px]"
           >
-            <Plus className="size-4" strokeWidth={2.2} />
-            New
+            <Plus className="size-[18px] sm:size-4" strokeWidth={2.2} />
+            {/* Icon only on phones, leaving search the room. */}
+            <span className="max-sm:hidden">New</span>
           </button>
         </DropdownMenu.Trigger>
         {/* No portal: the menu stays inside .cg so it inherits the theme colours. */}

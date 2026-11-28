@@ -4,7 +4,7 @@
  * starts at once and seeking fetches only what is needed. Arrow keys move
  * between the files in view.
  */
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChevronLeft, ChevronRight, Download, Music, X } from "lucide-react";
 import type { DriveItem } from "@/core/drive/types";
@@ -29,7 +29,9 @@ export interface MediaViewerProps {
 type Load = { status: "loading" } | { status: "ready"; url: string } | { status: "unplayable" };
 
 const ICON_BUTTON =
-  "grid size-10 shrink-0 place-items-center rounded-full text-white/80 hover:bg-white/10 hover:text-white disabled:pointer-events-none disabled:opacity-30";
+  "grid size-10 shrink-0 place-items-center rounded-full text-white/80 hover:bg-white/10 hover:text-white disabled:pointer-events-none disabled:opacity-30 pointer-coarse:size-11";
+/** A sideways swipe at least this long, and more sideways than down, changes file. */
+const SWIPE_PX = 50;
 
 export function MediaViewer(props: MediaViewerProps) {
   const { files, current, onChange, open, release, thumbnail, onDownload } = props;
@@ -41,6 +43,7 @@ export function MediaViewer(props: MediaViewerProps) {
     const next = files[index + by];
     if (next) onChange(next);
   };
+  const swipe = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (!current) return;
@@ -100,7 +103,7 @@ export function MediaViewer(props: MediaViewerProps) {
           aria-describedby={undefined}
           className="cg-fade fixed inset-0 z-50 flex flex-col text-white outline-none"
         >
-          <header className="flex items-center gap-2 px-4 py-3">
+          <header className="flex items-center gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 sm:px-4">
             <div className="min-w-0 flex-1">
               <Dialog.Title className="truncate text-sm font-semibold">{current?.name}</Dialog.Title>
               <p className="text-xs text-white/60">
@@ -118,7 +121,23 @@ export function MediaViewer(props: MediaViewerProps) {
             </Dialog.Close>
           </header>
 
-          <div className="relative flex min-h-0 flex-1 items-center justify-center px-4 pb-4 sm:px-16">
+          <div
+            className="relative flex min-h-0 flex-1 touch-pan-y items-center justify-center px-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-16"
+            onPointerDown={(event) => {
+              // Players keep their own gestures, such as scrubbing.
+              const inPlayer = (event.target as HTMLElement).closest("video, audio");
+              swipe.current = event.pointerType === "touch" && !inPlayer ? { x: event.clientX, y: event.clientY } : null;
+            }}
+            onPointerUp={(event) => {
+              const start = swipe.current;
+              swipe.current = null;
+              if (!start) return;
+              const dx = event.clientX - start.x;
+              const dy = event.clientY - start.y;
+              if (Math.abs(dx) >= SWIPE_PX && Math.abs(dx) > Math.abs(dy) * 1.5) step(dx < 0 ? 1 : -1);
+            }}
+            onPointerCancel={() => (swipe.current = null)}
+          >
             {current && load.status === "ready" && kind === "images" && (
               <img
                 key={load.url}
@@ -177,12 +196,12 @@ export function MediaViewer(props: MediaViewerProps) {
             )}
 
             {index > 0 && (
-              <button type="button" aria-label="Previous" onClick={() => step(-1)} className={`${ICON_BUTTON} absolute left-3`}>
+              <button type="button" aria-label="Previous" onClick={() => step(-1)} className={`${ICON_BUTTON} absolute left-3 max-sm:hidden`}>
                 <ChevronLeft className="size-6" />
               </button>
             )}
             {index >= 0 && index < files.length - 1 && (
-              <button type="button" aria-label="Next" onClick={() => step(1)} className={`${ICON_BUTTON} absolute right-3`}>
+              <button type="button" aria-label="Next" onClick={() => step(1)} className={`${ICON_BUTTON} absolute right-3 max-sm:hidden`}>
                 <ChevronRight className="size-6" />
               </button>
             )}

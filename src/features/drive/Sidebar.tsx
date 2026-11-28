@@ -51,7 +51,8 @@ export function Sidebar(props: SidebarProps) {
       animate={{ width: collapsed ? NARROW : WIDE }}
       transition={GLIDE}
     >
-      <div className="flex items-center gap-2.5 overflow-hidden whitespace-nowrap px-[5px]">
+      {/* Not clipped: the logo's glow spreads past its box. The sidebar clips at its own edge. */}
+      <div className="flex items-center gap-2.5 whitespace-nowrap px-[5px]">
         {collapsed && onCollapsedChange ? (
           // Collapsed, the logo is the way back: it shows the expand icon on hover.
           <button
@@ -93,7 +94,8 @@ export function Sidebar(props: SidebarProps) {
           list.current = node;
           hover.ref(node);
         }}
-        className="relative mt-[21px] min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+        // Still scrolls on short screens, without a scrollbar.
+        className="relative mt-[21px] min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {hover.pill}
         {/* The active item's background, gliding between items. */}

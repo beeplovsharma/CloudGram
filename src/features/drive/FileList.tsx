@@ -24,6 +24,8 @@ export interface PickKeys {
   toggle: boolean;
   /** Shift: select a range. */
   range: boolean;
+  /** A tap with a finger, where a selection grows tap by tap. */
+  touch: boolean;
 }
 
 const nothingSelected: ReadonlySet<string> = new Set();
@@ -40,14 +42,19 @@ function interactive(
     "aria-selected": onPick ? isSelected : undefined,
     tabIndex: onPick || onOpen ? 0 : undefined,
     onClick: onPick
-      ? (event) => onPick(file, { toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
+      ? (event) =>
+          onPick(file, {
+            toggle: event.metaKey || event.ctrlKey,
+            range: event.shiftKey,
+            touch: (event.nativeEvent as PointerEvent).pointerType === "touch",
+          })
       : undefined,
     onDoubleClick: onOpen ? () => onOpen(file) : undefined,
     onKeyDown: (event) => {
       if (event.key === "Enter") onOpen?.(file);
       if (event.key === " " && onPick) {
         event.preventDefault();
-        onPick(file, { toggle: true, range: event.shiftKey });
+        onPick(file, { toggle: true, range: event.shiftKey, touch: false });
       }
     },
     style: onPick || onOpen ? { cursor: "default" } : undefined,
@@ -114,8 +121,8 @@ const none = () => ({});
 
 const asIs = (_: DriveItem, node: ReactElement) => node;
 
-const COLUMNS =
-  "grid grid-cols-[minmax(0,1fr)_72px] items-center md:grid-cols-[minmax(0,1fr)_156px_120px_96px]";
+/** One column on phones, where size and date sit under the name; four from md up. */
+const COLUMNS = "grid grid-cols-[minmax(0,1fr)] items-center md:grid-cols-[minmax(0,1fr)_156px_120px_96px]";
 const META = "truncate text-[13px] text-(--cg-muted)";
 
 function Badge({ name }: { name: string }) {
@@ -142,7 +149,7 @@ export function FileTable(props: FileListProps) {
         <span role="columnheader">Name</span>
         <span role="columnheader" className="hidden md:block">Owner</span>
         <span role="columnheader" className="hidden md:block">Modified</span>
-        <span role="columnheader" className="text-right">Size</span>
+        <span role="columnheader" className="hidden text-right md:block">Size</span>
       </div>
       {files.map((file) => wrap(file,
         <div
@@ -154,13 +161,19 @@ export function FileTable(props: FileListProps) {
         >
           <span role="cell" className="flex min-w-0 items-center gap-3 pr-3">
             <Preview file={file} load={thumbnail} className="h-9 w-11 rounded-xl" />
-            <span className="truncate text-sm font-semibold" title={file.name}>{file.name}</span>
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-semibold" title={file.name}>{file.name}</span>
+              {/* Phones drop the columns; the details go under the name. */}
+              <span className="block truncate text-xs text-(--cg-muted) md:hidden">
+                {[formatSize(file.size), formatModified(file.modifiedAt, now), file.owner].filter(Boolean).join(" · ")}
+              </span>
+            </span>
           </span>
           <span role="cell" className={`${META} hidden md:block`}>{file.owner ?? "You"}</span>
           <span role="cell" className={`${META} hidden md:block`}>
             {formatModified(file.modifiedAt, now)}
           </span>
-          <span role="cell" className={`${META} text-right`}>{formatSize(file.size)}</span>
+          <span role="cell" className={`${META} hidden text-right md:block`}>{formatSize(file.size)}</span>
         </div>
       ))}
     </div>
