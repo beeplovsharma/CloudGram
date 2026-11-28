@@ -481,6 +481,82 @@ describe("previews", () => {
   });
 });
 
+describe("sending to chats", () => {
+  const user = (id: number, firstName: string, extra: Record<string, unknown> = {}) =>
+    new Api.User({ id: helpers.returnBigInt(id), accessHash: helpers.returnBigInt(id * 10), firstName, ...extra });
+  const doc = (id: number, fileName = "clip.mp4") =>
+    new Api.Document({
+      id: helpers.returnBigInt(id),
+      accessHash: helpers.returnBigInt(3),
+      fileReference: Buffer.from([1]),
+      date: 0,
+      mimeType: "video/mp4",
+      size: helpers.returnBigInt(100),
+      dcId: 2,
+      attributes: [new Api.DocumentAttributeFilename({ fileName })],
+    });
+  const fileMessage = (id: number, caption = "", fromUser = 0) =>
+    new Api.Message({
+      id,
+      peerId: fromUser ? new Api.PeerUser({ userId: helpers.returnBigInt(fromUser) }) : new Api.PeerChannel({ channelId: helpers.returnBigInt(777) }),
+      fromId: fromUser ? new Api.PeerUser({ userId: helpers.returnBigInt(fromUser) }) : undefined,
+      date: 100,
+      message: caption,
+      media: new Api.MessageMediaDocument({ document: doc(id) }),
+    });
+
+  it("posts stored documents again with the tag, labelling split and renamed files", async () => {
+    let sent = 50;
+    const { storage, requests } = setup((request) => {
+      if (request instanceof Api.contacts.ResolvePhone) {
+        return new Api.contacts.ResolvedPeer({ peer: new Api.PeerUser({ userId: helpers.returnBigInt(9) }), users: [user(9, "Alex")], chats: [] });
+      }
+      if (request instanceof Api.channels.GetMessages) {
+        return new Api.messages.ChannelMessages({ pts: 0, count: 2, messages: request.id.map((i: any) => fileMessage(i.id)), topics: [], chats: [], users: [] });
+      }
+      if (request instanceof Api.messages.SendMedia) return sentAs(sent++, request);
+      return true;
+    });
+    const [alex] = await storage.chats!.search("+1 (555) 010-9999");
+    expect(alex).toMatchObject({ title: "Alex", kind: "user" });
+    expect((requests.find((r) => r instanceof Api.contacts.ResolvePhone) as any).phone).toBe("15550109999");
+
+    await storage.chats!.send(alex, [
+      { messageId: 3, name: "movie.mkv", renamed: false, index: 0, count: 2 },
+      { messageId: 4, name: "movie.mkv", renamed: false, index: 1, count: 2 },
+      { messageId: 5, name: "clip.mp4", renamed: false, index: 0, count: 1 },
+    ]);
+    const sends = requests.filter((r) => r instanceof Api.messages.SendMedia) as any[];
+    expect(sends.map((r) => r.message)).toEqual(["movie.mkv · part 1 of 2\n#CloudGram", "movie.mkv · part 2 of 2\n#CloudGram", "#CloudGram"]);
+    expect(sends[0].peer).toMatchObject({ className: "InputPeerUser" });
+    expect(sends[0].media.id).toMatchObject({ className: "InputDocument" });
+  });
+
+  it("finds files others sent, joining complete split files and skipping incomplete ones", async () => {
+    const { storage } = setup((request) =>
+      request instanceof Api.messages.SearchGlobal
+        ? new Api.messages.Messages({
+            messages: [
+              fileMessage(13, "#CloudGram", 9),
+              fileMessage(12, "movie.mkv · part 2 of 2\n#CloudGram", 9),
+              fileMessage(11, "movie.mkv · part 1 of 2\n#CloudGram", 9),
+              fileMessage(10, "lost.bin · part 1 of 3\n#CloudGram", 9),
+            ],
+            topics: [],
+            chats: [],
+            users: [user(9, "Alex", { lastName: "Rivera" })],
+          })
+        : true
+    );
+    const files = await storage.chats!.received();
+    expect(files.map((f) => [f.name, f.from, f.parts.length, f.size])).toEqual([
+      ["movie.mkv", "Alex Rivera", 2, 200],
+      ["clip.mp4", "Alex Rivera", 1, 100],
+    ]);
+    expect(files[0].parts.every((p) => p.messageId < 0)).toBe(true);
+  });
+});
+
 describe("deleting", () => {
   it("deletes in batches of 100", async () => {
     const { storage, requests } = setup(() => new Api.messages.AffectedMessages({ pts: 0, ptsCount: 0 }));

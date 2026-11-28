@@ -84,6 +84,19 @@ function Drive({ preferences }: { preferences: Preferences }) {
       downloadBlocked={drive.canDownload}
       thumbnail={drive.thumbnail}
       media={media}
+      sharing={
+        drive.canShare
+          ? {
+              recent: drive.recentChats,
+              search: drive.searchChats,
+              send: drive.sendToChat,
+              keep: drive.keepShared,
+              refresh: () => void drive.loadShared(),
+              status: state.shared.status,
+              error: state.shared.error,
+            }
+          : undefined
+      }
       transfer={state.transfer}
       uploadSpeed={state.speed}
       onUploadSpeedChange={preferences.setUploadSpeed}

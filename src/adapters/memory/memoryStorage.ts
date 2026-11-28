@@ -1,17 +1,29 @@
 import type { LogEntry } from "@/core/ports/channelLog";
-import type { StorageChannel } from "@/core/ports/storage";
+import type { ChatTarget, ReceivedFile, SendPart, StorageChannel } from "@/core/ports/storage";
 
 export interface MemoryStorageOptions {
   /** Largest part; small values exercise splitting. */
   maxPartBytes?: number;
   /** Pretend upload speed, for demo mode. 0 sends instantly. */
   bytesPerSecond?: number;
+  /** Files other people "sent", shown under Shared. */
+  inbox?: { name: string; type: string; from: string; sentAt: number; data: Uint8Array }[];
 }
 
 export interface MemoryStorage extends StorageChannel {
   /** Every message in the pretend channel, by id. */
   messages: Map<number, StoredMessage>;
+  /** What was sent to pretend chats, in order. */
+  sent: { to: ChatTarget; part: SendPart }[];
 }
+
+/** Pretend chats to send to. */
+export const DEMO_CHATS: ChatTarget[] = [
+  { id: "self", title: "Saved Messages", kind: "self" },
+  { id: "u1", title: "Alex Rivera", kind: "user", username: "@alex" },
+  { id: "u2", title: "Sam Chen", kind: "user" },
+  { id: "g1", title: "Family", kind: "group" },
+];
 
 interface StoredMessage {
   text?: string;
@@ -28,8 +40,26 @@ const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export function createMemoryStorage({
   maxPartBytes = 2000 * 1024 * 1024,
   bytesPerSecond = 0,
+  inbox = [],
 }: MemoryStorageOptions = {}): MemoryStorage {
   const messages: MemoryStorage["messages"] = new Map();
+  const sent: MemoryStorage["sent"] = [];
+  /** Received files live in other chats: negative ids, like the real adapter. */
+  const elsewhere = new Map<number, StoredMessage>();
+  const received: ReceivedFile[] = inbox.map((file, index) => {
+    const messageId = -(index + 1);
+    elsewhere.set(messageId, { name: file.name, bytes: file.data.length, data: [file.data] });
+    return {
+      key: `inbox:${index}`,
+      name: file.name,
+      size: file.data.length,
+      type: file.type,
+      from: file.from,
+      sentAt: file.sentAt,
+      parts: [{ messageId, size: file.data.length }],
+    };
+  });
+  const stored = (id: number) => messages.get(id) ?? elsewhere.get(id);
   let nextId = 1;
   /** Bytes already sent for parts not finished yet, by resume key. */
   const resumable = new Map<string, { size: number; sent: number; data: Uint8Array[] }>();
@@ -41,6 +71,28 @@ export function createMemoryStorage({
 
   return {
     messages,
+    sent,
+    chats: {
+      recent: async () => DEMO_CHATS,
+      async search(query) {
+        const needle = query.toLowerCase();
+        return DEMO_CHATS.filter((chat) => chat.title.toLowerCase().includes(needle) || chat.username?.includes(needle));
+      },
+      async send(to, parts) {
+        for (const part of parts) {
+          if (!stored(part.messageId)) throw new Error(`message ${part.messageId} holds no file`);
+          sent.push({ to, part });
+        }
+      },
+      received: async () => received,
+      async keep(messageIds) {
+        return messageIds.map((id) => {
+          const original = stored(id);
+          if (!original?.data) throw new Error(`message ${id} holds no file`);
+          return add({ name: original.name, bytes: original.bytes, data: original.data, thumbnail: original.thumbnail });
+        });
+      },
+    },
     log: {
       append: async (text) => add({ text }),
       async *readAfter(messageId) {
@@ -76,10 +128,10 @@ export function createMemoryStorage({
         return add({ name, bytes: source.size, data: progress.data, thumbnail });
       },
       async thumbnail(messageId) {
-        return messages.get(messageId)?.thumbnail ?? null;
+        return stored(messageId)?.thumbnail ?? null;
       },
       async *downloadPart(messageId, signal, range) {
-        const data = messages.get(messageId)?.data;
+        const data = stored(messageId)?.data;
         if (!data) throw new Error(`message ${messageId} holds no file`);
         const from = range?.offset ?? 0;
         const to = range ? from + range.length : Infinity;

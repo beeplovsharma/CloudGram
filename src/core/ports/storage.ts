@@ -80,4 +80,65 @@ export interface FileStore {
 export interface StorageChannel {
   log: ChannelLog;
   files: FileStore;
+  /** Sending files to the user's Telegram chats. Absent where there are none. */
+  chats?: ChatDirectory;
+}
+
+/** A Telegram chat files can be sent to. */
+export interface ChatTarget {
+  /** Stable within a session; opaque to the core. */
+  id: string;
+  title: string;
+  kind: "self" | "user" | "bot" | "group" | "channel";
+  /** "@name", where it has one. */
+  username?: string;
+}
+
+/** One stored part of a file being sent. */
+export interface SendPart {
+  messageId: number;
+  /** The file's name in the drive. */
+  name: string;
+  /** Telegram shows the name the file was uploaded with; this says it changed. */
+  renamed: boolean;
+  /** 0-based, for files stored in several parts. */
+  index: number;
+  count: number;
+}
+
+/** A file someone sent to the user from their CloudGram. */
+export interface ReceivedFile {
+  /** Stable for the session. */
+  key: string;
+  name: string;
+  size: number;
+  /** MIME type, or "". */
+  type: string;
+  /** Who sent it, as Telegram names them. */
+  from: string;
+  /** Epoch milliseconds. */
+  sentAt: number;
+  /** Parts in order; their message ids work with FileStore like stored ones. */
+  parts: { messageId: number; size: number }[];
+}
+
+/**
+ * The user's Telegram chats: sending files out of the drive, and finding
+ * files other CloudGram users sent in.
+ */
+export interface ChatDirectory {
+  /** Saved Messages first, then recent chats the user can post in. */
+  recent(): Promise<ChatTarget[]>;
+  /** Contacts, chats and public names matching `query`, or the account with that phone number. */
+  search(query: string): Promise<ChatTarget[]>;
+  /**
+   * Posts stored parts into a chat, in order. They go as new messages that
+   * reuse the stored documents: nothing is uploaded again, and nothing says
+   * where they came from. Each is marked so the recipient's CloudGram finds it.
+   */
+  send(to: ChatTarget, parts: SendPart[]): Promise<void>;
+  /** Files sent to the user from CloudGram, newest first. */
+  received(): Promise<ReceivedFile[]>;
+  /** Copies received parts into the storage channel. Resolves to their new message ids, in order. */
+  keep(messageIds: number[]): Promise<number[]>;
 }

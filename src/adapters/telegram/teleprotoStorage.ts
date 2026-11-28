@@ -20,7 +20,10 @@ import { Api, helpers, utils, type TelegramClient } from "teleproto";
 import type { DownloadPoolOptions } from "teleproto/client/TelegramBaseClient";
 import type { ChannelLog, LogEntry } from "@/core/ports/channelLog";
 import type {
+  ChatDirectory,
+  ChatTarget,
   FileStore,
+  ReceivedFile,
   PartUpload,
   StorageChannel,
   TransferSpeed,
@@ -53,6 +56,12 @@ const HISTORY_PAGE = 100;
 const THUMBNAIL_BATCH = 100;
 /** Preview downloads at once, so a screen of them doesn't crowd out transfers. */
 const THUMBNAIL_DOWNLOADS = 4;
+/** Marks files sent from CloudGram, so the recipient's CloudGram can find them. */
+export const SHARE_TAG = "#CloudGram";
+const RECENT_CHATS = 40;
+const SEARCH_RESULTS = 20;
+/** Shared files looked at, newest first. */
+const MAX_RECEIVED = 500;
 /** How long a looked-up document is reused before asking again. */
 const DOCUMENT_CACHE_MS = 10 * 60 * 1000;
 /** Telegram ignores document previews larger than this. */
@@ -299,13 +308,46 @@ export function createTeleprotoStorage(
 
   const thumbnailSlots = new ChunkSlots(THUMBNAIL_DOWNLOADS);
 
+  /**
+   * Files received in other chats get negative ids, so the rest of the app can
+   * treat them like stored parts. Each maps to where the message really is.
+   */
+  const foreign = new Map<number, { peer: Api.TypeInputPeer; id: number }>();
+  const foreignIds = new Map<string, number>();
+
+  function foreignId(peer: Api.TypeInputPeer, peerKey: string, id: number): number {
+    const key = `${peerKey}:${id}`;
+    let messageId = foreignIds.get(key);
+    if (messageId === undefined) {
+      messageId = -(foreignIds.size + 1);
+      foreignIds.set(key, messageId);
+      foreign.set(messageId, { peer, id });
+    }
+    return messageId;
+  }
+
+  async function foreignMessage({ peer, id }: { peer: Api.TypeInputPeer; id: number }): Promise<Api.Message | undefined> {
+    const client = await connected();
+    const ids = [new Api.InputMessageID({ id })];
+    const result = await call(
+      () =>
+        peer instanceof Api.InputPeerChannel
+          ? client.invoke(new Api.channels.GetMessages({ channel: new Api.InputChannel({ channelId: peer.channelId, accessHash: peer.accessHash }), id: ids }))
+          : client.invoke(new Api.messages.GetMessages({ id: ids })),
+      { repeatable: true }
+    );
+    const message = "messages" in result ? result.messages.find((m) => m.id === id) : undefined;
+    return message instanceof Api.Message ? message : undefined;
+  }
+
   /** Documents by message, kept a while: streaming asks for many ranges of one file. */
   const documents = new Map<number, { media: Api.MessageMediaDocument; at: number }>();
 
   async function documentMedia(messageId: number, fresh = false): Promise<Api.MessageMediaDocument> {
     const cached = documents.get(messageId);
     if (cached && !fresh && now() - cached.at < DOCUMENT_CACHE_MS) return cached.media;
-    const message = await documentMessage(messageId);
+    const elsewhere = foreign.get(messageId);
+    const message = elsewhere ? await foreignMessage(elsewhere) : await documentMessage(messageId);
     if (!(message?.media instanceof Api.MessageMediaDocument)) {
       throw new AuthError("unknown", undefined, `message ${messageId} holds no file`);
     }
@@ -480,8 +522,7 @@ export function createTeleprotoStorage(
     },
 
     async thumbnail(messageId, signal) {
-      const message = await documentMessage(messageId);
-      const media = message?.media;
+      const media = await documentMedia(messageId).catch(() => undefined);
       if (!(media instanceof Api.MessageMediaDocument) || !(media.document instanceof Api.Document)) return null;
       const document = media.document;
       const sizes = document.thumbs ?? [];
@@ -563,5 +604,238 @@ export function createTeleprotoStorage(
     },
   };
 
-  return { log, files };
+  /** Chats files can be sent to, by target id, with what requests need to reach them. */
+  const peers = new Map<string, Api.TypeInputPeer>();
+
+  /** A chat as a target, or null for one files can't be posted in. */
+  function targetFor(entity: unknown): ChatTarget | null {
+    let target: ChatTarget;
+    let peer: Api.TypeInputPeer;
+    if (entity instanceof Api.User) {
+      if (entity.deleted) return null;
+      if (entity.self) {
+        target = { id: "self", title: "Saved Messages", kind: "self" };
+        peer = new Api.InputPeerSelf();
+      } else {
+        const title = [entity.firstName, entity.lastName].filter(Boolean).join(" ") || entity.username || "Unknown";
+        target = { id: `u${entity.id}`, title, kind: entity.bot ? "bot" : "user", ...(entity.username && { username: `@${entity.username}` }) };
+        peer = new Api.InputPeerUser({ userId: entity.id, accessHash: entity.accessHash ?? helpers.returnBigInt(0) });
+      }
+    } else if (entity instanceof Api.Chat) {
+      if (entity.deactivated || entity.left) return null;
+      target = { id: `g${entity.id}`, title: entity.title, kind: "group" };
+      peer = new Api.InputPeerChat({ chatId: entity.id });
+    } else if (entity instanceof Api.Channel) {
+      // The drive's own channel, and broadcast channels the user can't post in, are left out.
+      if (String(entity.id) === channelId || entity.left) return null;
+      if (entity.broadcast && !entity.creator && !entity.adminRights?.postMessages) return null;
+      target = {
+        id: `c${entity.id}`,
+        title: entity.title,
+        kind: entity.megagroup ? "group" : "channel",
+        ...(entity.username && { username: `@${entity.username}` }),
+      };
+      peer = new Api.InputPeerChannel({ channelId: entity.id, accessHash: entity.accessHash ?? helpers.returnBigInt(0) });
+    } else {
+      return null;
+    }
+    peers.set(target.id, peer);
+    return target;
+  }
+
+  const unique = (targets: (ChatTarget | null)[]) => {
+    const seen = new Set<string>();
+    return targets.filter((t): t is ChatTarget => t !== null && !seen.has(t.id) && Boolean(seen.add(t.id)));
+  };
+
+  const chats: ChatDirectory = {
+    async recent() {
+      const client = await connected();
+      const me = await client.getMe();
+      const dialogs = await client.getDialogs({ limit: RECENT_CHATS });
+      return unique([targetFor(me), ...dialogs.map((dialog) => targetFor(dialog.entity))]);
+    },
+
+    async search(query) {
+      const client = await connected();
+      const digits = query.replace(/[\s()-]/g, "");
+      if (/^\+?\d{7,15}$/.test(digits)) {
+        try {
+          const found = await call(() => client.invoke(new Api.contacts.ResolvePhone({ phone: digits.replace(/^\+/, "") })));
+          return unique(found.users.map(targetFor));
+        } catch {
+          // Not on Telegram, or their privacy settings hide them by number.
+          return [];
+        }
+      }
+      if (query.length < 2) return [];
+      const found = await call(() => client.invoke(new Api.contacts.Search({ q: query, limit: SEARCH_RESULTS })), { repeatable: true });
+      return unique([...found.users, ...found.chats].map(targetFor));
+    },
+
+    async send(to, parts) {
+      const peer = peers.get(to.id);
+      if (!peer) throw new AuthError("unknown", undefined, "that chat is no longer available");
+      const client = await connected();
+      for (const part of parts) {
+        const lines: string[] = [];
+        if (part.renamed || part.count > 1) {
+          lines.push(part.count > 1 ? `${part.name} · part ${part.index + 1} of ${part.count}` : part.name);
+        }
+        lines.push(SHARE_TAG);
+        await sendDocument(client, peer, part.messageId, lines.join("\n"));
+      }
+    },
+
+    async received() {
+      const client = await connected();
+      const messages: Api.Message[] = [];
+      const names = new Map<string, string>();
+      let offsetRate = 0;
+      let offsetPeer: Api.TypeInputPeer = new Api.InputPeerEmpty();
+      let offsetId = 0;
+      while (messages.length < MAX_RECEIVED) {
+        const page = await call(
+          () =>
+            client.invoke(
+              new Api.messages.SearchGlobal({
+                q: SHARE_TAG,
+                filter: new Api.InputMessagesFilterDocument(),
+                minDate: 0,
+                maxDate: 0,
+                offsetRate,
+                offsetPeer,
+                offsetId,
+                limit: HISTORY_PAGE,
+              })
+            ),
+          { repeatable: true }
+        );
+        if (!("messages" in page)) break;
+        for (const user of page.users) {
+          if (user instanceof Api.User) targetFor(user);
+          if (user instanceof Api.User) names.set(`u${user.id}`, [user.firstName, user.lastName].filter(Boolean).join(" ") || user.username || "Someone");
+        }
+        for (const chat of page.chats) {
+          const target = targetFor(chat);
+          if (target) names.set(target.id, target.title);
+          // Groups can be read even where the user can't post.
+          if (chat instanceof Api.Channel) {
+            peers.set(`c${chat.id}`, new Api.InputPeerChannel({ channelId: chat.id, accessHash: chat.accessHash ?? helpers.returnBigInt(0) }));
+          } else if (chat instanceof Api.Chat) {
+            peers.set(`g${chat.id}`, new Api.InputPeerChat({ chatId: chat.id }));
+          }
+        }
+        const batch = page.messages.filter((m): m is Api.Message => m instanceof Api.Message);
+        messages.push(...batch.filter((m) => !m.out && m.message?.includes(SHARE_TAG)));
+        const last = batch.at(-1);
+        if (!last || batch.length < HISTORY_PAGE || !("nextRate" in page)) break;
+        offsetRate = page.nextRate ?? 0;
+        offsetId = last.id;
+        const lastPeer = peerKey(last.peerId);
+        offsetPeer = (lastPeer && peers.get(lastPeer)) || new Api.InputPeerEmpty();
+      }
+      return groupReceived(messages, names);
+    },
+
+    async keep(messageIds) {
+      const client = await connected();
+      const target = await peer();
+      const kept: number[] = [];
+      for (const messageId of messageIds) kept.push(await sendDocument(client, target, messageId, ""));
+      return kept;
+    },
+  };
+
+  /** "u5", "g7", "c9": the key a peer is stored under. */
+  function peerKey(peerId: Api.TypePeer | undefined): string | null {
+    if (peerId instanceof Api.PeerUser) return `u${peerId.userId}`;
+    if (peerId instanceof Api.PeerChat) return `g${peerId.chatId}`;
+    if (peerId instanceof Api.PeerChannel) return `c${peerId.channelId}`;
+    return null;
+  }
+
+  /**
+   * Turns marked messages into files. A split file is its parts sent in a row,
+   * each captioned "name · part i of n"; only complete ones are kept.
+   */
+  function groupReceived(messages: Api.Message[], names: Map<string, string>): ReceivedFile[] {
+    const files: ReceivedFile[] = [];
+    const ascending = [...messages].sort((a, b) => a.id - b.id);
+    const pending = new Map<string, { file: ReceivedFile; next: number; count: number }>();
+    for (const message of ascending) {
+      const media = message.media;
+      if (!(media instanceof Api.MessageMediaDocument) || !(media.document instanceof Api.Document)) continue;
+      const chatKey = peerKey(message.peerId);
+      const peerInput = chatKey ? peers.get(chatKey) : undefined;
+      if (!chatKey || !peerInput) continue;
+      const document = media.document;
+      const fileName =
+        document.attributes.find((a): a is Api.DocumentAttributeFilename => a instanceof Api.DocumentAttributeFilename)?.fileName ?? "file";
+      const firstLine = message.message.split("\n")[0];
+      const labelled = firstLine === SHARE_TAG ? null : firstLine;
+      const split = labelled ? /^(.*) · part (\d+) of (\d+)$/.exec(labelled) : null;
+      const name = split ? split[1] : (labelled ?? fileName);
+      const index = split ? Number(split[2]) - 1 : 0;
+      const count = split ? Number(split[3]) : 1;
+      const senderKey = peerKey(message.fromId) ?? chatKey;
+      const part = { messageId: foreignId(peerInput, chatKey, message.id), size: Number(document.size) };
+      documents.set(part.messageId, { media, at: now() });
+      const groupKey = `${chatKey}|${senderKey}|${name}|${count}`;
+      if (index === 0) {
+        pending.set(groupKey, {
+          file: {
+            key: `${chatKey}:${message.id}`,
+            name,
+            size: 0,
+            type: document.mimeType,
+            from: names.get(senderKey) ?? "Someone",
+            sentAt: message.date * 1000,
+            parts: [],
+          },
+          next: 0,
+          count,
+        });
+      }
+      const group = pending.get(groupKey);
+      if (!group || group.next !== index) continue;
+      group.file.parts.push(part);
+      group.file.size += part.size;
+      group.next++;
+      if (group.next === group.count) {
+        files.push(group.file);
+        pending.delete(groupKey);
+      }
+    }
+    return files.sort((a, b) => b.sentAt - a.sentAt);
+  }
+
+  /** Posts a stored document again, into `to`. Resolves to the new message's id. */
+  async function sendDocument(client: TelegramClient, to: Api.TypeInputPeer, messageId: number, caption: string): Promise<number> {
+    for (let attempt = 1; ; attempt++) {
+      const media = await documentMedia(messageId, attempt > 1);
+      const document = media.document;
+      if (!(document instanceof Api.Document)) throw new AuthError("unknown", undefined, `message ${messageId} holds no file`);
+      const randomId = helpers.generateRandomLong(true);
+      try {
+        const result = await call(() =>
+          client.invoke(
+            new Api.messages.SendMedia({
+              peer: to,
+              media: new Api.InputMediaDocument({
+                id: new Api.InputDocument({ id: document.id, accessHash: document.accessHash, fileReference: document.fileReference }),
+              }),
+              message: caption,
+              randomId,
+            })
+          )
+        );
+        return sentMessageId(result, randomId);
+      } catch (error) {
+        if (attempt > 1 || !/FILE_REFERENCE_(EXPIRED|INVALID)/.test((error as Error)?.message ?? "")) throw error;
+      }
+    }
+  }
+
+  return { log, files, chats };
 }

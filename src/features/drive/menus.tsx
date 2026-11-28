@@ -6,7 +6,8 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Folder, Home } from "lucide-react";
+import { Bookmark, Bot, Folder, Home, Megaphone, Search, Users } from "lucide-react";
+import type { ChatTarget } from "@/core/ports/storage";
 import { folderName, ROOT } from "@/core/drive/view";
 import { useGlide } from "../useGlide";
 
@@ -108,6 +109,125 @@ function Footer({ busy, error, label, onClose, disabled }: { busy: boolean; erro
         <button type="submit" disabled={busy || disabled} className={PRIMARY}>{busy ? "Saving…" : label}</button>
       </div>
     </>
+  );
+}
+
+export interface SendRequest {
+  title: string;
+  /** Saved Messages and recent chats, shown before anything is typed. */
+  recent: () => Promise<ChatTarget[]>;
+  search: (query: string) => Promise<ChatTarget[]>;
+  onSend: (to: ChatTarget) => Promise<void>;
+}
+
+const SEARCH_DELAY_MS = 300;
+
+function ChatAvatar({ chat }: { chat: ChatTarget }) {
+  const Icon = chat.kind === "self" ? Bookmark : chat.kind === "group" ? Users : chat.kind === "channel" ? Megaphone : chat.kind === "bot" ? Bot : null;
+  const initials = chat.title
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((word) => word[0]?.toUpperCase() ?? "")
+    .join("");
+  return (
+    <span className="grid size-9 shrink-0 place-items-center rounded-full bg-(--cg-accent-soft) text-xs font-bold text-(--cg-accent-text)">
+      {Icon ? <Icon className="size-4" /> : initials}
+    </span>
+  );
+}
+
+/** Picks a Telegram chat to send files to: recent ones, or search by name, @username or phone number. */
+export function SendDialog({ request, onClose }: { request: SendRequest | null; onClose: () => void }) {
+  const [query, setQuery] = useState("");
+  const [chats, setChats] = useState<ChatTarget[] | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<ChatTarget | null>(null);
+  const { busy, error, submit } = useSubmit((to: ChatTarget) => request!.onSend(to), onClose);
+  const glide = useGlide('[role="option"]', MENU_GLIDE);
+
+  useEffect(() => {
+    setQuery("");
+    setChosen(null);
+  }, [request]);
+
+  useEffect(() => {
+    if (!request) return;
+    let live = true;
+    setLookupError(null);
+    const text = query.trim();
+    const timer = setTimeout(
+      () => {
+        (text ? request.search(text) : request.recent()).then(
+          (found) => live && setChats(found),
+          (failure) => live && setLookupError(failure instanceof Error ? failure.message : "Couldn’t load your chats.")
+        );
+      },
+      text ? SEARCH_DELAY_MS : 0
+    );
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [request, query]);
+
+  const looksLikePhone = /^\+?[\d\s()-]{7,}$/.test(query.trim());
+
+  return (
+    <Modal open={request !== null} onClose={onClose} title={request?.title ?? ""}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (chosen) void submit(chosen);
+        }}
+      >
+        <label className="mt-4 flex h-11 items-center gap-2 rounded-full border border-(--cg-line) bg-(--cg-field) px-4 focus-within:border-(--cg-accent)">
+          <Search className="size-4 shrink-0 text-(--cg-muted)" />
+          <input
+            autoFocus
+            aria-label="Search chats, or enter a phone number"
+            placeholder="Name, @username or +phone number"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-(--cg-faint)"
+          />
+        </label>
+        <div ref={glide.ref} role="listbox" aria-label="Chats" className="relative mt-3 max-h-[40dvh] min-h-24 overflow-y-auto rounded-2xl border border-(--cg-line) p-1">
+          {glide.pill}
+          {chats?.map((chat) => (
+            <button
+              key={chat.id}
+              type="button"
+              role="option"
+              aria-selected={chosen?.id === chat.id}
+              onClick={() => setChosen(chat)}
+              onDoubleClick={() => void submit(chat)}
+              className={`relative flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left text-sm ${chosen?.id === chat.id ? "bg-(--cg-nav-active)" : ""}`}
+            >
+              <ChatAvatar chat={chat} />
+              <span className="min-w-0">
+                <span className={`block truncate ${chosen?.id === chat.id ? "font-semibold text-(--cg-accent-text)" : "font-medium"}`}>{chat.title}</span>
+                <span className="block truncate text-xs text-(--cg-muted)">
+                  {chat.username ?? { self: "Only you", user: "Person", bot: "Bot", group: "Group", channel: "Channel" }[chat.kind]}
+                </span>
+              </span>
+            </button>
+          ))}
+          {chats?.length === 0 && (
+            <p className="px-3 py-6 text-center text-sm text-(--cg-muted)">
+              {looksLikePhone
+                ? "No Telegram account found for that number, or their privacy settings hide it."
+                : "No chats match."}
+            </p>
+          )}
+          {chats === null && !lookupError && <p className="px-3 py-6 text-center text-sm text-(--cg-muted)">Loading chats…</p>}
+          {lookupError && <p role="alert" className="px-3 py-6 text-center text-sm text-(--cg-danger)">{lookupError}</p>}
+        </div>
+        <p className="mt-3 text-xs leading-5 text-(--cg-muted)">
+          Sent instantly, without uploading again. If they use CloudGram, the files also show under Shared for them.
+        </p>
+        <Footer busy={busy} error={error} label={chosen ? `Send to ${chosen.title}` : "Send"} onClose={onClose} disabled={!chosen} />
+      </form>
+    </Modal>
   );
 }
 

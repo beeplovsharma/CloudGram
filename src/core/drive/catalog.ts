@@ -208,6 +208,7 @@ export function itemFromEntry(entry: AddFileEntry): DriveItem {
     type: entry.type,
     folderPath: entry.folder,
     modifiedAt: entry.at,
+    storedName: entry.name,
     parts: entry.parts,
   };
 }

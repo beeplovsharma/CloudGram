@@ -14,7 +14,7 @@
  */
 import { AuthError } from "../ports/telegramAuth";
 import { SaveCancelled, type FileSaver, type FileSink, type FolderTarget } from "../ports/fileSaver";
-import type { ByteSource, LocalFile, StorageChannel, TransferSpeed, TransferStats } from "../ports/storage";
+import type { ByteSource, ChatTarget, LocalFile, SendPart, StorageChannel, TransferSpeed, TransferStats } from "../ports/storage";
 import { describeError } from "../auth/messages";
 import { AutoSpeed, type SpeedChoice } from "./autoSpeed";
 import {
@@ -75,6 +75,8 @@ export interface DriveState {
   folders: string[];
   uploads: UploadTask[];
   downloads: DownloadTask[];
+  /** Files others sent from their CloudGram: loading, or why it failed. */
+  shared: { status: "idle" | "loading" | "ready" | "error"; error: string | null };
   /** What the transfers are doing, while any upload runs. */
   transfer: TransferStats | null;
   /** The chosen speed setting, and the level in use: Auto picks it. */
@@ -141,6 +143,7 @@ const INITIAL: DriveState = {
   folders: [],
   uploads: [],
   downloads: [],
+  shared: { status: "idle", error: null },
   transfer: null,
   speed: { choice: "auto", active: "standard" },
 };
@@ -246,8 +249,9 @@ export class DriveController {
     return () => this.listeners.delete(listener);
   };
 
-  /** Reads catalog entries not seen yet. Safe to call again to refresh. */
+  /** Reads catalog entries not seen yet, and files shared with the user. Safe to call again to refresh. */
   load = (): Promise<void> => {
+    void this.loadShared();
     this.loading ??= this.readLog().finally(() => {
       this.loading = null;
     });
@@ -349,6 +353,43 @@ export class DriveController {
       },
     };
   };
+
+  /** Whether files can be sent to Telegram chats from here. */
+  get canShare(): boolean {
+    return Boolean(this.storage.chats);
+  }
+
+  /** Saved Messages and recent chats, to send files to. */
+  recentChats = (): Promise<ChatTarget[]> => this.chats().recent();
+
+  searchChats = (query: string): Promise<ChatTarget[]> => this.chats().search(query.trim());
+
+  /**
+   * Sends files to a Telegram chat, as they are stored: instant whatever the
+   * size. If the recipient uses CloudGram, the files appear under Shared
+   * there. Rejects with a DriveActionError.
+   */
+  sendToChat = async (ids: string[], to: ChatTarget): Promise<void> => {
+    const parts: SendPart[] = [];
+    for (const item of ids.map((id) => this.item(id))) {
+      const stored = item.parts ?? [];
+      if (stored.length === 0) throw new DriveActionError(`“${item.name}” is a sample file with no contents.`);
+      const renamed = item.shared || (item.storedName !== undefined && item.storedName !== item.name);
+      stored.forEach((part, index) => {
+        parts.push({ messageId: part.messageId, name: item.name, renamed, index, count: stored.length });
+      });
+    }
+    try {
+      await this.chats().send(to, parts);
+    } catch (error) {
+      throw new DriveActionError(describeTransferError(error));
+    }
+  };
+
+  private chats() {
+    if (!this.storage.chats) throw new DriveActionError("Sending to chats isn’t available here.");
+    return this.storage.chats;
+  }
 
   /** Whether `item` can be saved here, or why not: for disabling the menu option. */
   canDownload = (item: DriveItem): string | null => {
@@ -644,8 +685,66 @@ export class DriveController {
   }
 
   private publishCatalog(): void {
-    this.set({ items: this.catalog.items, folders: this.catalog.folders });
+    this.set({ items: [...this.catalog.items, ...this.sharedItems], folders: this.catalog.folders });
   }
+
+  /** Files others sent, shown under Shared. */
+  private sharedItems: DriveItem[] = [];
+
+  /** Finds files other CloudGram users sent to this account. */
+  loadShared = async (): Promise<void> => {
+    const chats = this.storage.chats;
+    if (!chats || this.state.shared.status === "loading") return;
+    this.set({ shared: { status: "loading", error: null } });
+    try {
+      const received = await chats.received();
+      this.sharedItems = received.map((file) => ({
+        id: `shared:${file.key}`,
+        name: file.name,
+        size: file.size,
+        type: file.type,
+        folderPath: "/",
+        modifiedAt: file.sentAt,
+        owner: file.from,
+        shared: true,
+        parts: file.parts,
+      }));
+      this.set({ shared: { status: "ready", error: null } });
+      this.publishCatalog();
+    } catch (error) {
+      this.set({ shared: { status: "error", error: describeTransferError(error) } });
+    }
+  };
+
+  /**
+   * Copies files shared with the user into their own drive, in `folder`.
+   * Instant whatever the size. Rejects with a DriveActionError.
+   */
+  keepShared = async (ids: string[], folder: string): Promise<void> => {
+    const chats = this.chats();
+    await this.loading;
+    for (const item of ids.map((id) => this.item(id)).filter((item) => item.shared)) {
+      const parts = item.parts ?? [];
+      let messageIds: number[];
+      try {
+        messageIds = await chats.keep(parts.map((part) => part.messageId));
+      } catch (error) {
+        throw new DriveActionError(describeTransferError(error));
+      }
+      await this.record([
+        {
+          op: "add",
+          id: this.newId(),
+          name: item.name,
+          size: item.size,
+          type: item.type ?? "",
+          folder,
+          at: this.now(),
+          parts: parts.map((part, index) => ({ messageId: messageIds[index], size: part.size })),
+        },
+      ]);
+    }
+  };
 
   /** Applies at once, including to uploads under way. */
   setSpeed = (choice: SpeedChoice): void => {

@@ -76,6 +76,21 @@ account sees the same drive.
   file moves the whole selection. Downloading several files asks once for a
   folder (Chrome, Edge) and saves them into it one after another, renaming
   clashes to `name (1).ext`; other browsers download each file.
+- **Sharing:** right-click a file (or a selection) and choose Send to…, then
+  pick a recent chat, search by name or @username, or type a phone number
+  with its country code (found if their privacy settings allow it). Each part
+  is posted again as a new message reusing the stored document, so it's
+  instant at any size, nothing is uploaded, and no "forwarded from" header
+  reveals the storage channel. Every message ends with `#CloudGram`, plus a
+  first line naming the file when it was renamed (Telegram keeps the upload
+  name) or split (`name · part 1 of 3`). The recipient gets the file in
+  Telegram either way; if they use CloudGram, it searches all their chats for
+  that tag (`messages.searchGlobal`) and lists what others sent under
+  Shared, joining split files back together and skipping incomplete ones.
+  There they can open, play and download it, or Add to My Drive, which posts
+  the document into their own storage channel and catalogs it. Shared files
+  don't count towards storage. Anyone can see the tag in the chat, and
+  removing the message from the chat removes it from their Shared.
 - **Drag and drop:** drag a file or folder onto a folder card or a breadcrumb
   to move it there. Files dragged in from the computer upload into the folder
   they're dropped on, or into the open folder when dropped elsewhere.

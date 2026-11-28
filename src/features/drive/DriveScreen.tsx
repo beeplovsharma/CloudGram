@@ -14,6 +14,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Send,
   Trash2,
   Upload,
   X,
@@ -23,7 +24,7 @@ import * as m from "motion/react-m";
 import { isWithin } from "@/core/drive/catalog";
 import { parentOf, type DownloadTask, type FolderRemoval, type UploadTask } from "@/core/drive/controller";
 import type { SpeedChoice } from "@/core/drive/autoSpeed";
-import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
+import type { ChatTarget, TransferSpeed, TransferStats } from "@/core/ports/storage";
 import type {
   DriveItem,
   PinnedFolder,
@@ -38,9 +39,11 @@ import {
   ConfirmDialog,
   FolderPickerDialog,
   NameDialog,
+  SendDialog,
   RightClickMenu,
   ThemeRoot,
   type ConfirmRequest,
+  type SendRequest,
   type FolderPick,
   type MenuEntry,
   type NameRequest,
@@ -76,6 +79,18 @@ export interface DriveScreenProps {
   downloadBlocked?: (item: DriveItem) => string | null;
   /** A file's preview as JPEG bytes, or null when it has none. */
   thumbnail?: (item: DriveItem) => Promise<Uint8Array | null>;
+  /** Sending files to Telegram chats, and files others sent from CloudGram. */
+  sharing?: {
+    recent: () => Promise<ChatTarget[]>;
+    search: (query: string) => Promise<ChatTarget[]>;
+    send: (ids: string[], to: ChatTarget) => Promise<void>;
+    /** Copies files shared with the user into their drive, in `folder`. */
+    keep: (ids: string[], folder: string) => Promise<void>;
+    /** Looks again for files shared with the user. */
+    refresh: () => void;
+    status: "idle" | "loading" | "ready" | "error";
+    error: string | null;
+  };
   /** Plays images, videos and audio: a URL for the file, or null when it can't. */
   media?: { open: (item: DriveItem) => Promise<string | null>; release: (url: string) => void };
   transfer?: TransferStats | null;
@@ -149,7 +164,7 @@ const VIEWS = [
 export function DriveScreen(props: DriveScreenProps) {
   const { items, folderPaths, pinned, storage, newMenu: menu = {} } = props;
   const { onUpload, uploads = [], uploadActions, loadState } = props;
-  const { downloads = [], onDownload, onDownloadMany, downloadBlocked, thumbnail, media } = props;
+  const { downloads = [], onDownload, onDownloadMany, downloadBlocked, thumbnail, media, sharing } = props;
   const { fileActions, onRefresh } = props;
   const { transfer = null, uploadSpeed = { choice: "auto", active: "standard" }, onUploadSpeedChange } = props;
   const { theme, onThemeChange, view, onViewChange, onLogout } = props;
@@ -167,6 +182,7 @@ export function DriveScreen(props: DriveScreenProps) {
   const [picking, setPicking] = useState<FolderPick | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirming, setConfirming] = useState<ConfirmRequest | null>(null);
+  const [sending, setSending] = useState<SendRequest | null>(null);
   const [dropOver, setDropOver] = useState<string | null>(null);
   const [viewing, setViewing] = useState<DriveItem | null>(null);
   /** Selected files, by id. */
@@ -193,6 +209,7 @@ export function DriveScreen(props: DriveScreenProps) {
   );
 
   const open = (nextSection: Section, nextFolder: string = ROOT) => {
+    if (nextSection === "shared") sharing?.refresh();
     setSection(nextSection);
     setFolder(nextFolder);
     setQuery("");
@@ -309,6 +326,42 @@ export function DriveScreen(props: DriveScreenProps) {
     if (openFile && canOpen(file)) openFile(file);
   };
 
+  /** "Send to…" and, for files shared with the user, "Add to My Drive". */
+  const sharingEntries = (chosen: DriveItem[]): MenuEntry[] => {
+    if (!sharing || chosen.some((file) => !file.parts?.length)) return [];
+    const ids = chosen.map((file) => file.id);
+    const what = chosen.length === 1 ? `“${chosen[0].name}”` : `${chosen.length} files`;
+    const entries: MenuEntry[] = [];
+    if (chosen.every((file) => file.shared)) {
+      entries.push({
+        label: "Add to My Drive",
+        icon: <FolderPlus className="size-4" />,
+        onSelect: () => {
+          clearSelection();
+          void report(sharing.keep(ids, ROOT), `Added ${what} to My Drive`);
+        },
+      });
+    }
+    if (chosen.every((file) => !file.trashed)) {
+      entries.push({
+        label: "Send to…",
+        icon: <Send className="size-4" />,
+        onSelect: () =>
+          setSending({
+            title: `Send ${what} to…`,
+            recent: sharing.recent,
+            search: sharing.search,
+            onSend: async (to) => {
+              await sharing.send(ids, to);
+              clearSelection();
+              setNotice({ text: `Sent ${what} to ${to.title}`, error: false });
+            },
+          }),
+      });
+    }
+    return entries;
+  };
+
   /** What can be done to several files at once: the selection bar and its right-click menu. */
   const bulkEntries = (chosen: DriveItem[]): MenuEntry[] => {
     const ids = chosen.map((file) => file.id);
@@ -318,6 +371,20 @@ export function DriveScreen(props: DriveScreenProps) {
       void report(action, text, undo);
     };
     const entries: MenuEntry[] = [];
+    // Files shared with the user can't be moved or trashed: they live in someone else's chat.
+    if (chosen.some((file) => file.shared)) {
+      if (onDownloadMany) {
+        entries.push({
+          label: "Download",
+          icon: <Download className="size-4" />,
+          onSelect: () =>
+            void onDownloadMany(ids).catch((error) =>
+              setNotice({ text: error instanceof Error ? error.message : "Couldn’t start the download.", error: true })
+            ),
+        });
+      }
+      return [...entries, ...sharingEntries(chosen)];
+    }
     if (!fileActions) return entries;
     if (chosen.every((file) => file.trashed)) {
       return [
@@ -353,6 +420,7 @@ export function DriveScreen(props: DriveScreenProps) {
           ),
       });
     }
+    entries.push(...sharingEntries(chosen));
     entries.push({
       label: "Move to…",
       icon: <FolderInput className="size-4" />,
@@ -487,7 +555,8 @@ export function DriveScreen(props: DriveScreenProps) {
     const open: MenuEntry[] = openFile && canOpen(file)
       ? [{ label: "Open", icon: <Play className="size-4" />, onSelect: () => openFile(file) }]
       : [];
-    if (!fileActions) return [...open, download];
+    const share = sharingEntries([file]);
+    if (file.shared || !fileActions) return [...open, download, ...share];
     const ids = [file.id];
     const quoted = `“${file.name}”`;
     const deleteForever: MenuEntry = {
@@ -531,6 +600,7 @@ export function DriveScreen(props: DriveScreenProps) {
     return [
       ...open,
       download,
+      ...share,
       null,
       {
         label: "Rename",
@@ -747,7 +817,13 @@ export function DriveScreen(props: DriveScreenProps) {
   const emptyMessage = searching
     ? `No files match “${query.trim()}”.`
     : section === "shared"
-      ? "Sharing isn’t available yet."
+      ? !sharing
+        ? "Sharing isn’t available here."
+        : sharing.status === "loading" || sharing.status === "idle"
+          ? "Looking for files shared with you…"
+          : sharing.status === "error"
+            ? (sharing.error ?? "Couldn’t look for shared files.")
+            : "Nothing shared with you yet. Files people send you from CloudGram show up here."
       : section === "trash"
         ? "Trash is empty."
         : section === "archive"
@@ -943,7 +1019,7 @@ export function DriveScreen(props: DriveScreenProps) {
                     anchor.current = file.id;
                     setSelected(new Set([file.id]));
                   },
-                  ...(fileActions && !file.trashed
+                  ...(fileActions && !file.trashed && !file.shared
                     ? {
                         draggable: true,
                         // Dragging a selected file takes the whole selection along.
@@ -993,6 +1069,7 @@ export function DriveScreen(props: DriveScreenProps) {
         <>
           <NameDialog request={naming} onClose={() => setNaming(null)} />
           <ConfirmDialog request={confirming} onClose={() => setConfirming(null)} />
+          <SendDialog request={sending} onClose={() => setSending(null)} />
           <FolderPickerDialog pick={picking} folders={allFolders} onClose={() => setPicking(null)} />
         </>
       )}

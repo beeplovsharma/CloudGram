@@ -71,7 +71,20 @@ export function createDemoAuth({ delayMs = 500, qrScanMs = 6000 } = {}): Telegra
       return "demo-channel";
     },
     // Uploads look real but last only until the page reloads.
-    openStorage: () => (storage ??= createMemoryStorage({ bytesPerSecond: 8 * 1024 * 1024 })),
+    openStorage: () =>
+      (storage ??= createMemoryStorage({
+        bytesPerSecond: 8 * 1024 * 1024,
+        // One file "sent" by a pretend contact, so Shared has something to show.
+        inbox: [
+          {
+            name: "Trip itinerary.txt",
+            type: "text/plain",
+            from: "Alex Rivera",
+            sentAt: Date.now() - 3 * 60 * 60 * 1000,
+            data: new TextEncoder().encode("Day 1: Lisbon\nDay 2: Sintra\nDay 3: Porto\n"),
+          },
+        ],
+      })),
     exportSession: () => session,
     async signOut() {
       await pause(delayMs);

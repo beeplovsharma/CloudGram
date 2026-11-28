@@ -4,7 +4,7 @@ import { AuthError } from "../../ports/telegramAuth";
 import type { LocalFile, StorageChannel } from "../../ports/storage";
 import { SaveCancelled, type FileSaver } from "../../ports/fileSaver";
 import { encodeEntry } from "../catalog";
-import { childFolders } from "../view";
+import { childFolders, listFiles, totalBytes } from "../view";
 import { copyName, DriveActionError, DriveController, joinPath, parentOf, partName, sliceSource, SpeedMeter, splitIntoParts } from "../controller";
 
 function localFile(name: string, size: number, type = "text/plain"): LocalFile & { reads: [number, number][] } {
@@ -907,5 +907,45 @@ describe("removing folders", () => {
     const removal = await drive.trashFolder("/Nothing");
     expect(removal.ids).toEqual([]);
     expect(drive.getState().folders).toEqual([]);
+  });
+});
+
+describe("sharing", () => {
+  it("sends every part, saying when a file was renamed or split", async () => {
+    const storage = createMemoryStorage({ maxPartBytes: 10 });
+    const { drive } = setup(storage);
+    await drive.load();
+    drive.upload([localFile("big.bin", 25), localFile("a.txt", 5)], "/");
+    await settled(drive);
+    const byName = (name: string) => drive.getState().items.find((item) => item.name === name)!;
+    await drive.rename(byName("a.txt").id, "b.txt");
+    const [, alex] = await drive.recentChats();
+    await drive.sendToChat([byName("big.bin").id, byName("b.txt").id], alex);
+    expect(storage.sent.map(({ to, part }) => [to.title, part.name, part.index, part.count, part.renamed])).toEqual([
+      ["Alex Rivera", "big.bin", 0, 3, false],
+      ["Alex Rivera", "big.bin", 1, 3, false],
+      ["Alex Rivera", "big.bin", 2, 3, false],
+      ["Alex Rivera", "b.txt", 0, 1, true],
+    ]);
+  });
+
+  it("lists files shared with the user apart from the drive, and keeps them on request", async () => {
+    const data = new TextEncoder().encode("hello");
+    const storage = createMemoryStorage({ inbox: [{ name: "note.txt", type: "text/plain", from: "Sam", sentAt: 5, data }] });
+    const { drive } = setup(storage);
+    await drive.load();
+    await vi.waitFor(() => expect(drive.getState().shared.status).toBe("ready"));
+    const [shared] = drive.getState().items;
+    expect(shared).toMatchObject({ name: "note.txt", owner: "Sam", shared: true, size: 5 });
+    expect(listFiles(drive.getState().items, { section: "shared", folder: "/", query: "" })).toHaveLength(1);
+    expect(listFiles(drive.getState().items, { section: "my-files", folder: "/", query: "" })).toHaveLength(0);
+    expect(totalBytes(drive.getState().items)).toBe(0);
+
+    await drive.keepShared([shared.id], "/");
+    const kept = drive.getState().items.find((item) => !item.shared)!;
+    expect(kept).toMatchObject({ name: "note.txt", folderPath: "/", size: 5 });
+    const bytes: number[] = [];
+    for await (const chunk of drive.readRange(kept, 0, 5)) bytes.push(...chunk);
+    expect(new TextDecoder().decode(Uint8Array.from(bytes))).toBe("hello");
   });
 });

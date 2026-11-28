@@ -10,6 +10,8 @@ export interface DriveItem {
   modifiedAt: number;
   /** Shown as "You" when absent. */
   owner?: string;
+  /** Sent to the user by someone else; lives in their chat, not the drive. */
+  shared?: boolean;
   starred?: boolean;
   trashed?: boolean;
   /** When it went to the trash, epoch milliseconds. */
@@ -18,6 +20,8 @@ export interface DriveItem {
   archived?: boolean;
   /** MIME type, or "" when unknown. */
   type?: string;
+  /** The name it was uploaded with, which Telegram still shows. */
+  storedName?: string;
   /** The messages holding the bytes, in order. Absent for sample files. */
   parts?: StoredPart[];
 }

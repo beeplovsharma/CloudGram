@@ -57,6 +57,7 @@ describe("Catalog", () => {
         type: "application/pdf",
         folderPath: "/Work/2026",
         modifiedAt: entry.at,
+        storedName: entry.name,
         parts: entry.parts,
       },
     ]);
