@@ -1,5 +1,5 @@
 import type { LogEntry } from "@/core/ports/channelLog";
-import type { ChatTarget, ReceivedFile, SendPart, StorageChannel } from "@/core/ports/storage";
+import type { ChatTarget, ReceivedFile, SendPart, SentFile, StorageChannel } from "@/core/ports/storage";
 
 export interface MemoryStorageOptions {
   /** Largest part; small values exercise splitting. */
@@ -60,6 +60,9 @@ export function createMemoryStorage({
       ...(file.folder && { folder: file.folder }),
     };
   });
+  /** Files sent to pretend chats, oldest first, and the ids their messages got there. */
+  const outbox: SentFile[] = [];
+  let nextChatMessage = 1;
   const stored = (id: number) => messages.get(id) ?? elsewhere.get(id);
   let nextId = 1;
   /** Bytes already sent for parts not finished yet, by resume key. */
@@ -81,11 +84,39 @@ export function createMemoryStorage({
       },
       async send(to, parts) {
         for (const part of parts) {
-          if (!stored(part.messageId)) throw new Error(`message ${part.messageId} holds no file`);
+          const original = stored(part.messageId);
+          if (!original) throw new Error(`message ${part.messageId} holds no file`);
           sent.push({ to, part });
+          // Each part is a message in that chat; a file's parts are sent in a row.
+          const chatMessage = nextChatMessage++;
+          if (part.index === 0) {
+            outbox.push({
+              key: `sent:${chatMessage}`,
+              name: part.name,
+              size: 0,
+              type: "",
+              chat: to.id,
+              to: to.title,
+              sentAt: Date.now(),
+              parts: [],
+              messageIds: [],
+              ...(part.folder && { folder: part.folder }),
+            });
+          }
+          const file = outbox.at(-1)!;
+          file.parts.push({ messageId: part.messageId, size: original.bytes ?? 0 });
+          file.size += original.bytes ?? 0;
+          file.messageIds.push(chatMessage);
         }
       },
       received: async () => received,
+      sent: async () => [...outbox].reverse(),
+      async unsend(chat, messageIds) {
+        const gone = new Set(messageIds);
+        for (let i = outbox.length - 1; i >= 0; i--) {
+          if (outbox[i].chat === chat && outbox[i].messageIds.some((id) => gone.has(id))) outbox.splice(i, 1);
+        }
+      },
       async keep(messageIds) {
         return messageIds.map((id) => {
           const original = stored(id);

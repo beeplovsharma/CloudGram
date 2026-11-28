@@ -89,6 +89,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
       items={items}
       folderPaths={state.folders}
       trashedFolders={state.trashedFolders}
+      sent={state.sent}
       pinned={sample.pinned}
       storage={{ usedBytes: totalBytes(items), byKind: storageByKind(items) }}
       newMenu={{
@@ -126,6 +127,8 @@ function Drive({ preferences }: { preferences: Preferences }) {
               send: drive.sendToChat,
               keep: drive.keepShared,
               sendFolder: drive.sendFolderToChat,
+              unshare: drive.unshare,
+              unshareChat: drive.unshareChat,
               refresh: () => void drive.loadShared(),
               status: state.shared.status,
               error: state.shared.error,

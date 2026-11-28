@@ -24,6 +24,7 @@ import type {
   ChatTarget,
   FileStore,
   ReceivedFile,
+  SentFile,
   PartUpload,
   StorageChannel,
   TransferSpeed,
@@ -692,7 +693,61 @@ export function createTeleprotoStorage(
     },
 
     async received() {
+      const { messages, names } = await tagged();
+      return groupShared(messages.filter((m) => !m.out), names, false).map(({ chat: _c, to: _t, messageIds: _m, ...file }) => file);
+    },
+
+    async sent() {
+      const { messages, names } = await tagged();
+      return groupShared(messages.filter((m) => m.out), names, true).map(({ from: _f, ...file }) => file);
+    },
+
+    async unsend(chat, messageIds) {
+      const peer = peers.get(chat);
+      if (!peer) throw new AuthError("unknown", undefined, "that chat is no longer available");
       const client = await connected();
+      for (let i = 0; i < messageIds.length; i += 100) {
+        const id = messageIds.slice(i, i + 100);
+        await call(
+          () =>
+            peer instanceof Api.InputPeerChannel
+              ? client.invoke(new Api.channels.DeleteMessages({ channel: new Api.InputChannel({ channelId: peer.channelId, accessHash: peer.accessHash }), id }))
+              : client.invoke(new Api.messages.DeleteMessages({ id, revoke: true })),
+          { repeatable: true }
+        );
+      }
+    },
+
+    async keep(messageIds) {
+      const client = await connected();
+      const target = await peer();
+      const kept: number[] = [];
+      for (const messageId of messageIds) kept.push(await sendDocument(client, target, messageId, ""));
+      return kept;
+    },
+  };
+
+  /** "u5", "g7", "c9": the key a peer is stored under. */
+  function peerKey(peerId: Api.TypePeer | undefined): string | null {
+    if (peerId instanceof Api.PeerUser) return `u${peerId.userId}`;
+    if (peerId instanceof Api.PeerChat) return `g${peerId.chatId}`;
+    if (peerId instanceof Api.PeerChannel) return `c${peerId.channelId}`;
+    return null;
+  }
+
+  /** The search under way, shared by received() and sent(), which run together. */
+  let tagging: Promise<{ messages: Api.Message[]; names: Map<string, string> }> | null = null;
+
+  function tagged() {
+    tagging ??= searchTagged().finally(() => {
+      tagging = null;
+    });
+    return tagging;
+  }
+
+  /** Every message carrying the tag, both ways, newest first, with the names of the chats and people in them. */
+  async function searchTagged(): Promise<{ messages: Api.Message[]; names: Map<string, string> }> {
+    const client = await connected();
       const messages: Api.Message[] = [];
       const names = new Map<string, string>();
       let offsetRate = 0;
@@ -719,6 +774,11 @@ export function createTeleprotoStorage(
         for (const user of page.users) {
           if (user instanceof Api.User) targetFor(user);
           if (user instanceof Api.User) names.set(`u${user.id}`, [user.firstName, user.lastName].filter(Boolean).join(" ") || user.username || "Someone");
+          // Files sent to Saved Messages sit in the chat with the user themself.
+          if (user instanceof Api.User && user.self) {
+            peers.set(`u${user.id}`, new Api.InputPeerSelf());
+            names.set(`u${user.id}`, "Saved Messages");
+          }
         }
         for (const chat of page.chats) {
           const target = targetFor(chat);
@@ -731,7 +791,7 @@ export function createTeleprotoStorage(
           }
         }
         const batch = page.messages.filter((m): m is Api.Message => m instanceof Api.Message);
-        messages.push(...batch.filter((m) => !m.out && m.message?.includes(SHARE_TAG)));
+        messages.push(...batch.filter((m) => m.message?.includes(SHARE_TAG)));
         const last = batch.at(-1);
         if (!last || batch.length < HISTORY_PAGE || !("nextRate" in page)) break;
         offsetRate = page.nextRate ?? 0;
@@ -739,34 +799,18 @@ export function createTeleprotoStorage(
         const lastPeer = peerKey(last.peerId);
         offsetPeer = (lastPeer && peers.get(lastPeer)) || new Api.InputPeerEmpty();
       }
-      return groupReceived(messages, names);
-    },
-
-    async keep(messageIds) {
-      const client = await connected();
-      const target = await peer();
-      const kept: number[] = [];
-      for (const messageId of messageIds) kept.push(await sendDocument(client, target, messageId, ""));
-      return kept;
-    },
-  };
-
-  /** "u5", "g7", "c9": the key a peer is stored under. */
-  function peerKey(peerId: Api.TypePeer | undefined): string | null {
-    if (peerId instanceof Api.PeerUser) return `u${peerId.userId}`;
-    if (peerId instanceof Api.PeerChat) return `g${peerId.chatId}`;
-    if (peerId instanceof Api.PeerChannel) return `c${peerId.channelId}`;
-    return null;
+      return { messages, names };
   }
 
   /**
    * Turns marked messages into files. A split file is its parts sent in a row,
-   * each captioned "name · part i of n"; only complete ones are kept.
+   * each captioned "name · part i of n"; only complete ones are kept. Sent
+   * ones (`outgoing`) are told apart by chat; received ones by chat and sender.
    */
-  function groupReceived(messages: Api.Message[], names: Map<string, string>): ReceivedFile[] {
-    const files: ReceivedFile[] = [];
+  function groupShared(messages: Api.Message[], names: Map<string, string>, outgoing: boolean): (ReceivedFile & SentFile)[] {
+    const files: (ReceivedFile & SentFile)[] = [];
     const ascending = [...messages].sort((a, b) => a.id - b.id);
-    const pending = new Map<string, { file: ReceivedFile; next: number; count: number }>();
+    const pending = new Map<string, { file: ReceivedFile & SentFile; next: number; count: number }>();
     for (const message of ascending) {
       const media = message.media;
       if (!(media instanceof Api.MessageMediaDocument) || !(media.document instanceof Api.Document)) continue;
@@ -785,7 +829,7 @@ export function createTeleprotoStorage(
       const name = split ? split[1] : (labelled ?? fileName);
       const index = split ? Number(split[2]) - 1 : 0;
       const count = split ? Number(split[3]) : 1;
-      const senderKey = peerKey(message.fromId) ?? chatKey;
+      const senderKey = outgoing ? "me" : (peerKey(message.fromId) ?? chatKey);
       const part = { messageId: foreignId(peerInput, chatKey, message.id), size: Number(document.size) };
       documents.set(part.messageId, { media, at: now() });
       const groupKey = `${chatKey}|${senderKey}|${folder ?? ""}|${name}|${count}`;
@@ -797,8 +841,11 @@ export function createTeleprotoStorage(
             size: 0,
             type: document.mimeType,
             from: names.get(senderKey) ?? "Someone",
+            chat: chatKey,
+            to: names.get(chatKey) ?? "Someone",
             sentAt: message.date * 1000,
             parts: [],
+            messageIds: [],
             ...(folder && { folder }),
           },
           next: 0,
@@ -808,6 +855,7 @@ export function createTeleprotoStorage(
       const group = pending.get(groupKey);
       if (!group || group.next !== index) continue;
       group.file.parts.push(part);
+      group.file.messageIds.push(message.id);
       group.file.size += part.size;
       group.next++;
       if (group.next === group.count) {

@@ -129,6 +129,27 @@ export interface ReceivedFile {
   folder?: string;
 }
 
+/** A file the user sent from CloudGram, still in the chat it went to. */
+export interface SentFile {
+  /** Stable for the session. */
+  key: string;
+  name: string;
+  size: number;
+  /** MIME type, or "". */
+  type: string;
+  /** The chat it went to: its id, as ChatTarget ids are, and its title. */
+  chat: string;
+  to: string;
+  /** Epoch milliseconds. */
+  sentAt: number;
+  /** Parts in order, readable through FileStore like stored ones. */
+  parts: { messageId: number; size: number }[];
+  /** The messages in that chat, for unsending. */
+  messageIds: number[];
+  /** Its place in a folder that was sent, as "Trip/Day 1". */
+  folder?: string;
+}
+
 /**
  * The user's Telegram chats: sending files out of the drive, and finding
  * files other CloudGram users sent in.
@@ -146,6 +167,10 @@ export interface ChatDirectory {
   send(to: ChatTarget, parts: SendPart[]): Promise<void>;
   /** Files sent to the user from CloudGram, newest first. */
   received(): Promise<ReceivedFile[]>;
+  /** Files the user sent from CloudGram that are still in their chats, newest first. */
+  sent(): Promise<SentFile[]>;
+  /** Deletes sent messages from a chat, for everyone in it. */
+  unsend(chat: string, messageIds: number[]): Promise<void>;
   /** Copies received parts into the storage channel. Resolves to their new message ids, in order. */
   keep(messageIds: number[]): Promise<number[]>;
 }

@@ -628,6 +628,69 @@ describe("sending folders", () => {
   });
 });
 
+describe("shared by me", () => {
+  const doc = (id: number) =>
+    new Api.Document({
+      id: helpers.returnBigInt(id),
+      accessHash: helpers.returnBigInt(3),
+      fileReference: Buffer.from([1]),
+      date: 0,
+      mimeType: "video/mp4",
+      size: helpers.returnBigInt(100),
+      dcId: 2,
+      attributes: [new Api.DocumentAttributeFilename({ fileName: "clip.mp4" })],
+    });
+  const message = (id: number, caption: string, peer: number, out: boolean) =>
+    new Api.Message({
+      id,
+      out,
+      peerId: new Api.PeerUser({ userId: helpers.returnBigInt(peer) }),
+      fromId: out ? undefined : new Api.PeerUser({ userId: helpers.returnBigInt(peer) }),
+      date: 100,
+      message: caption,
+      media: new Api.MessageMediaDocument({ document: doc(id) }),
+    });
+
+  it("finds sent files by chat, Saved Messages too, and deletes them for everyone", async () => {
+    const { storage, requests } = setup((request) =>
+      request instanceof Api.messages.SearchGlobal
+        ? new Api.messages.Messages({
+            messages: [
+              message(14, "#CloudGram", 1, true),
+              message(13, "#CloudGram", 9, false),
+              message(12, "movie.mkv · part 2 of 2\n#CloudGram", 9, true),
+              message(11, "movie.mkv · part 1 of 2\n#CloudGram", 9, true),
+            ],
+            topics: [],
+            chats: [],
+            users: [
+              new Api.User({ id: helpers.returnBigInt(9), accessHash: helpers.returnBigInt(90), firstName: "Alex" }),
+              new Api.User({ id: helpers.returnBigInt(1), accessHash: helpers.returnBigInt(10), firstName: "Me", self: true }),
+            ],
+          })
+        : request instanceof Api.messages.DeleteMessages
+          ? new Api.messages.AffectedMessages({ pts: 0, ptsCount: 0 })
+          : true
+    );
+    const [sent, received] = await Promise.all([storage.chats!.sent(), storage.chats!.received()]);
+    // One search serves both.
+    expect(requests.filter((r) => r instanceof Api.messages.SearchGlobal)).toHaveLength(1);
+    expect(received.map((f) => f.from)).toEqual(["Alex"]);
+    expect(sent.map((f) => [f.name, f.to, f.chat, f.messageIds])).toEqual(
+      expect.arrayContaining([
+        ["movie.mkv", "Alex", "u9", [11, 12]],
+        ["clip.mp4", "Saved Messages", "u1", [14]],
+      ])
+    );
+    expect(sent).toHaveLength(2);
+
+    await storage.chats!.unsend("u9", [11, 12]);
+    const deleting = requests.find((r) => r instanceof Api.messages.DeleteMessages) as any;
+    expect(deleting.id).toEqual([11, 12]);
+    expect(deleting.revoke).toBe(true);
+  });
+});
+
 describe("deleting", () => {
   it("deletes in batches of 100", async () => {
     const { storage, requests } = setup(() => new Api.messages.AffectedMessages({ pts: 0, ptsCount: 0 }));

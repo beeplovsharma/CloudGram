@@ -20,6 +20,8 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  User,
+  UserMinus,
   Star,
   StarOff,
   Trash2,
@@ -72,6 +74,8 @@ export interface DriveScreenProps {
   items: DriveItem[];
   /** Folders in the trash, shown there as folders rather than as all their files. */
   trashedFolders?: TrashedFolder[];
+  /** Files the user sent from CloudGram, still in their chats; shown under Shared by me. */
+  sent?: DriveItem[];
   /** Every folder that exists, so empty ones can be shown. */
   folderPaths: string[];
   pinned: PinnedFolder[];
@@ -122,6 +126,10 @@ export interface DriveScreenProps {
     keep: (ids: string[], folder: string) => Promise<void>;
     /** Sends everything in a folder, keeping its folders for the recipient. */
     sendFolder: (path: string, to: ChatTarget) => Promise<void>;
+    /** Deletes sent files from the chats they went to, for everyone there. */
+    unshare: (ids: string[]) => Promise<void>;
+    /** Unshares everything sent to one chat. */
+    unshareChat: (chat: string) => Promise<void>;
     /** Looks again for files shared with the user. */
     refresh: () => void;
     status: "idle" | "loading" | "ready" | "error";
@@ -215,6 +223,10 @@ export function DriveScreen(props: DriveScreenProps) {
   const [section, setSection] = useState<Section>("my-files");
   /** The trashed folder open in Trash, by id. */
   const [openTrashed, setOpenTrashed] = useState<string | null>(null);
+  /** Shared: what others sent the user, or what the user sent, by person. */
+  const [sharedView, setSharedView] = useState<"with-me" | "by-me">("with-me");
+  /** The chat open under Shared by me, by id. */
+  const [openPerson, setOpenPerson] = useState<string | null>(null);
   const [folder, setFolder] = useState(ROOT);
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -276,10 +288,28 @@ export function DriveScreen(props: DriveScreenProps) {
   const trashedFolders = useMemo(() => props.trashedFolders ?? [], [props.trashedFolders]);
   const inTrash = section === "trash";
   const trashedOpen = inTrash ? (trashedFolders.find((dir) => dir.id === openTrashed) ?? null) : null;
-  const files = useMemo(
-    () => listFiles(items, { section, folder, query, trashedDir: trashedOpen?.id }),
-    [items, section, folder, query, trashedOpen?.id]
-  );
+  const sent = useMemo(() => props.sent ?? [], [props.sent]);
+  const byMe = section === "shared" && sharedView === "by-me";
+  /** People and chats the user sent files to, with how many are still there, most recent first. */
+  const people = useMemo(() => {
+    const byChat = new Map<string, { chat: string; title: string; count: number }>();
+    for (const file of sent) {
+      if (!file.sentTo) continue;
+      const entry = byChat.get(file.sentTo.chat) ?? { chat: file.sentTo.chat, title: file.sentTo.title, count: 0 };
+      entry.count++;
+      byChat.set(file.sentTo.chat, entry);
+    }
+    return [...byChat.values()];
+  }, [sent]);
+  const personOpen = byMe ? (people.find((person) => person.chat === openPerson) ?? null) : null;
+  const files = useMemo(() => {
+    if (!byMe) return listFiles(items, { section, folder, query, trashedDir: trashedOpen?.id });
+    const needle = query.trim().toLocaleLowerCase();
+    if (needle) return sent.filter((file) => file.name.toLocaleLowerCase().includes(needle));
+    return personOpen ? sent.filter((file) => file.sentTo?.chat === personOpen.chat) : [];
+  }, [byMe, items, sent, section, folder, query, trashedOpen?.id, personOpen]);
+  /** People shown as cards under Shared by me. */
+  const personCards = byMe && !searching && !personOpen ? people : [];
   /** Trashed folders, shown as folders at the top of Trash. */
   const trashCards = inTrash && !searching && !trashedOpen ? trashedFolders : [];
   const folders = useMemo(
@@ -291,6 +321,7 @@ export function DriveScreen(props: DriveScreenProps) {
     if (nextSection === "shared") sharing?.refresh();
     setSection(nextSection);
     setOpenTrashed(null);
+    setOpenPerson(null);
     setFolder(nextFolder);
     setQuery("");
     setMenuOpen(false);
@@ -570,6 +601,12 @@ export function DriveScreen(props: DriveScreenProps) {
         : [];
       return [...download, ...vaultFileEntries(chosen)];
     }
+    if (chosen.some((file) => file.sentTo)) {
+      const download: MenuEntry[] = onDownloadMany
+        ? [{ label: "Download", icon: <Download className="size-4" />, onSelect: () => void onDownloadMany(ids).catch(reportError) }]
+        : [];
+      return [...download, ...unshareEntries(chosen)];
+    }
     // Files shared with the user can't be moved or trashed: they live in someone else's chat.
     if (chosen.some((file) => file.shared)) {
       if (onDownloadMany) {
@@ -745,8 +782,58 @@ export function DriveScreen(props: DriveScreenProps) {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  /** Takes files the user sent back out of the chats they went to. */
+  const unshareEntries = (chosen: DriveItem[]): MenuEntry[] => {
+    if (!sharing) return [];
+    const ids = chosen.map((file) => file.id);
+    const what = chosen.length === 1 ? `“${chosen[0].name}”` : `${chosen.length} files`;
+    const titles = [...new Set(chosen.map((file) => file.sentTo?.title ?? "them"))];
+    const whom = titles.length === 1 ? titles[0] : `${titles.length} chats`;
+    return [
+      {
+        label: "Unshare",
+        icon: <UserMinus className="size-4" />,
+        onSelect: () =>
+          setConfirming({
+            title: "Unshare?",
+            message: `${what} will be deleted from your chat with ${whom}, for everyone in it. A copy they already added to their own CloudGram stays theirs.`,
+            confirmLabel: "Unshare",
+            danger: true,
+            onConfirm: async () => {
+              await sharing.unshare(ids);
+              clearSelection();
+              setNotice({ text: `Unshared ${what}`, error: false });
+            },
+          }),
+      },
+    ];
+  };
+
+  /** Unshares everything sent to one person or chat. */
+  const unshareChat = (person: { chat: string; title: string; count: number }) =>
+    sharing &&
+    setConfirming({
+      title: `Unshare everything with ${person.title}?`,
+      message: `${person.count === 1 ? "1 file" : `${person.count} files`} will be deleted from your chat with ${person.title}, for everyone in it. Copies they already added to their own CloudGram stay theirs.`,
+      confirmLabel: "Unshare all",
+      danger: true,
+      onConfirm: async () => {
+        await sharing.unshareChat(person.chat);
+        setOpenPerson(null);
+        setNotice({ text: `Unshared everything with ${person.title}`, error: false });
+      },
+    });
+
   const fileMenu = (file: DriveItem): (MenuEntry | null)[] => {
     if (selected.has(file.id) && selectedFiles.length > 1) return bulkEntries(selectedFiles);
+    if (file.sentTo) {
+      return [
+        ...(openFile && canOpen(file) ? [{ label: "Open", icon: <Play className="size-4" />, onSelect: () => openFile(file) }] : []),
+        ...(onDownload ? [{ label: "Download", icon: <Download className="size-4" />, onSelect: () => startDownload(file.id) }] : []),
+        null,
+        ...unshareEntries([file]),
+      ];
+    }
     if (file.vault) {
       const rename: MenuEntry[] = fileActions
         ? [
@@ -1124,6 +1211,12 @@ export function DriveScreen(props: DriveScreenProps) {
 
   const emptyMessage = searching
     ? `No files match “${query.trim()}”.`
+    : byMe
+      ? sharing?.status === "loading" || sharing?.status === "idle"
+        ? "Looking for files you shared…"
+        : personOpen
+          ? "Nothing is shared with them any more."
+          : "You haven’t shared anything yet. Right-click a file or folder and choose Send to…."
     : section === "shared"
       ? !sharing
         ? "Sharing isn’t available here."
@@ -1245,6 +1338,14 @@ export function DriveScreen(props: DriveScreenProps) {
                     </Fragment>
                   ))}
                 </>
+              ) : personOpen && !searching ? (
+                <>
+                  <button type="button" onClick={() => setOpenPerson(null)} className={CRUMB}>
+                    Shared by me
+                  </button>
+                  <span className="px-2 text-(--cg-faint)">/</span>
+                  {personOpen.title}
+                </>
               ) : trashedOpen && !searching ? (
                 <>
                   <button type="button" onClick={() => setOpenTrashed(null)} className={CRUMB}>
@@ -1289,6 +1390,16 @@ export function DriveScreen(props: DriveScreenProps) {
                   Lock
                 </button>
               </div>
+            )}
+            {personOpen && !searching && sharing && selectedFiles.length === 0 && (
+              <button
+                type="button"
+                onClick={() => unshareChat(personOpen)}
+                className="ml-auto flex h-11 shrink-0 items-center gap-2 rounded-full px-4 text-sm font-semibold text-(--cg-danger) hover:bg-(--cg-hover)"
+              >
+                <UserMinus className="size-4" />
+                Unshare all
+              </button>
             )}
             {trashedOpen && !searching && fileActions && selectedFiles.length === 0 && (
               <button
@@ -1373,6 +1484,58 @@ export function DriveScreen(props: DriveScreenProps) {
             </section>
           )}
 
+          {section === "shared" && sharing && !personOpen && (
+            <div role="tablist" aria-label="Shared" className="cg-panel mt-6 inline-flex rounded-full p-[3px]">
+              {(
+                [
+                  ["with-me", "Shared with me"],
+                  ["by-me", "Shared by me"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={sharedView === id}
+                  onClick={() => {
+                    setSharedView(id);
+                    setOpenPerson(null);
+                    clearSelection();
+                  }}
+                  className={`h-9 rounded-full px-4 text-sm font-semibold transition-colors ${sharedView === id ? "bg-(--cg-field) text-(--cg-text)" : "text-(--cg-muted) hover:text-(--cg-text)"}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {personCards.length > 0 && (
+            <section aria-label="People you shared with">
+              <h2 className={LABEL}>People and chats</h2>
+              <FolderCards
+                icon={User}
+                folders={personCards.map((person) => ({ path: person.chat, name: person.title, fileCount: person.count }))}
+                onOpen={setOpenPerson}
+                wrap={(summary, node) => {
+                  const person = personCards.find((p) => p.chat === summary.path)!;
+                  return (
+                    <RightClickMenu
+                      key={person.chat}
+                      items={[
+                        { label: "Open", icon: <FolderOpen className="size-4" />, onSelect: () => setOpenPerson(person.chat) },
+                        null,
+                        { label: "Unshare all", icon: <UserMinus className="size-4" />, onSelect: () => unshareChat(person) },
+                      ]}
+                    >
+                      {node}
+                    </RightClickMenu>
+                  );
+                }}
+              />
+            </section>
+          )}
+
           {trashCards.length > 0 && (
             <section aria-label="Trashed folders" className="mt-6">
               <h2 className={LABEL}>Folders</h2>
@@ -1387,7 +1550,7 @@ export function DriveScreen(props: DriveScreenProps) {
             </section>
           )}
 
-          {!(trashCards.length > 0 && files.length === 0) && (
+          {!((trashCards.length > 0 || personCards.length > 0) && files.length === 0) && (
           <section aria-label="Files" className={browsing ? "" : "mt-6"}>
             {trashCards.length > 0 && <h2 className={LABEL}>Files</h2>}
             {browsing && <h2 className={LABEL}>{folder === ROOT ? "Recent files" : "Files"}</h2>}

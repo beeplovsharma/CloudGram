@@ -1082,6 +1082,44 @@ describe("sharing folders", () => {
   });
 });
 
+describe("shared by me", () => {
+  it("lists what was sent, by chat, and unshares files or a whole chat", async () => {
+    const storage = createMemoryStorage({ maxPartBytes: 10 });
+    const { drive } = setup(storage);
+    await drive.load();
+    drive.upload([localFile("big.bin", 25), localFile("a.txt", 5)], "/");
+    await settled(drive);
+    const byName = (name: string) => drive.getState().items.find((item) => item.name === name)!;
+    const [saved, alex, sam] = await drive.recentChats();
+    await drive.sendToChat([byName("big.bin").id, byName("a.txt").id], alex);
+    await drive.sendToChat([byName("a.txt").id], sam);
+    await drive.sendToChat([byName("a.txt").id], saved);
+    await vi.waitFor(() => expect(drive.getState().sent).toHaveLength(4));
+
+    const sent = drive.getState().sent;
+    expect(sent.map((f) => [f.name, f.sentTo?.title, f.size]).sort()).toEqual([
+      ["a.txt", "Alex Rivera", 5],
+      ["a.txt", "Sam Chen", 5],
+      ["a.txt", "Saved Messages", 5],
+      ["big.bin", "Alex Rivera", 25],
+    ]);
+    // Kept apart from the drive and from what others sent.
+    expect(drive.getState().items.some((item) => item.sentTo)).toBe(false);
+    // Readable, like the original.
+    const big = sent.find((f) => f.name === "big.bin")!;
+    expect(big.parts).toHaveLength(3);
+
+    await drive.unshare([sent.find((f) => f.sentTo?.title === "Sam Chen")!.id]);
+    expect(drive.getState().sent.map((f) => f.sentTo?.title)).not.toContain("Sam Chen");
+    await drive.unshareChat(alex.id);
+    expect(drive.getState().sent.map((f) => f.sentTo?.title)).toEqual(["Saved Messages"]);
+
+    // And it stays that way when looked up again.
+    await drive.loadShared();
+    expect(drive.getState().sent.map((f) => f.sentTo?.title)).toEqual(["Saved Messages"]);
+  });
+});
+
 describe("pausing downloads", () => {
   /** A slow drive holding one 50 KB file whose byte i is i % 251, in 1 KB chunks. */
   async function slowFile() {

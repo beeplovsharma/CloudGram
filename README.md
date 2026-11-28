@@ -118,6 +118,16 @@ account sees the same drive.
   the document into their own storage channel and catalogs it. Shared files
   don't count towards storage. Anyone can see the tag in the chat, and
   removing the message from the chat removes it from their Shared.
+- **Shared by me:** Shared has two tabs. Shared by me comes from the same
+  `#CloudGram` search, keeping the messages the user sent: one card per
+  person or chat (Saved Messages included) with how many files are still
+  there. Open one to see, open or download those files. Unshare (a file, a
+  selection, or Unshare all for a chat) deletes the messages from that chat
+  for everyone (`messages.deleteMessages` with `revoke`, or
+  `channels.deleteMessages`). A copy the recipient already added to their own
+  drive is in their channel and stays theirs. Nothing about sending is stored
+  in the catalog, so the list is the same on every device and drops anything
+  deleted in Telegram itself.
 - **Sharing folders:** a folder's Send to… sends every file in it and its
   folders (not archived or trashed ones), each with its name on the first
   line and its place on a second, `📁 Trip/Day 1`. Shared shows that place

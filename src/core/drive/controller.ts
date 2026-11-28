@@ -96,6 +96,8 @@ export interface DriveState {
   folders: string[];
   /** Folders in the trash, newest first; their files are listed inside them. */
   trashedFolders: TrashedFolder[];
+  /** Files the user sent from CloudGram that are still in their chats, newest first. Not in `items`. */
+  sent: DriveItem[];
   uploads: UploadTask[];
   downloads: DownloadTask[];
   /** Whether there is a vault, and whether it's open. */
@@ -171,6 +173,7 @@ const INITIAL: DriveState = {
   items: [],
   folders: [],
   trashedFolders: [],
+  sent: [],
   uploads: [],
   downloads: [],
   shared: { status: "idle", error: null },
@@ -576,6 +579,8 @@ export class DriveController {
     } catch (error) {
       throw new DriveActionError(describeTransferError(error));
     }
+    // So it shows under Shared by me.
+    void this.loadShared();
   }
 
   private chats() {
@@ -954,7 +959,7 @@ export class DriveController {
   };
 
   private item(id: string): DriveItem {
-    const item = this.state.items.find((candidate) => candidate.id === id);
+    const item = this.state.items.find((candidate) => candidate.id === id) ?? this.state.sent.find((candidate) => candidate.id === id);
     if (!item) throw new DriveActionError("That file is no longer in the drive.");
     return item;
   }
@@ -1179,7 +1184,25 @@ export class DriveController {
     if (!chats || this.state.shared.status === "loading") return;
     this.set({ shared: { status: "loading", error: null } });
     try {
-      const received = await chats.received();
+      const [received, sent] = await Promise.all([chats.received(), chats.sent()]);
+      this.sentMessages.clear();
+      const sentItems = sent.map((file): DriveItem => {
+        const id = `sent:${file.chat}:${file.key}`;
+        this.sentMessages.set(id, { chat: file.chat, messageIds: file.messageIds });
+        return {
+          id,
+          name: file.name,
+          size: file.size,
+          type: file.type,
+          folderPath: "/",
+          modifiedAt: file.sentAt,
+          owner: file.to,
+          sentTo: { chat: file.chat, title: file.to },
+          ...(file.folder && { sharedFolder: file.folder }),
+          parts: file.parts,
+        };
+      });
+      this.set({ sent: sentItems });
       this.sharedItems = received.map((file) => ({
         id: `shared:${file.key}`,
         name: file.name,
@@ -1198,6 +1221,42 @@ export class DriveController {
       this.set({ shared: { status: "error", error: describeTransferError(error) } });
     }
   };
+
+  /** Where each sent file's messages are, by item id, for unsharing. */
+  private readonly sentMessages = new Map<string, { chat: string; messageIds: number[] }>();
+
+  /**
+   * Unshares files the user sent: deletes their messages from the chats they
+   * went to, for everyone there. A copy the recipient already added to their
+   * own drive stays theirs. Rejects with a DriveActionError.
+   */
+  unshare = async (ids: string[]): Promise<void> => {
+    const chats = this.chats();
+    const byChat = new Map<string, number[]>();
+    for (const id of ids) {
+      const where = this.sentMessages.get(id);
+      if (!where) continue;
+      byChat.set(where.chat, [...(byChat.get(where.chat) ?? []), ...where.messageIds]);
+    }
+    const done = new Set<string>();
+    try {
+      for (const [chat, messageIds] of byChat) {
+        await chats.unsend(chat, messageIds);
+        done.add(chat);
+      }
+    } catch (error) {
+      throw new DriveActionError(describeTransferError(error));
+    } finally {
+      // What was unshared leaves the list, even if a later chat failed.
+      const gone = ids.filter((id) => done.has(this.sentMessages.get(id)?.chat ?? ""));
+      for (const id of gone) this.sentMessages.delete(id);
+      this.set({ sent: this.state.sent.filter((item) => !gone.includes(item.id)) });
+    }
+  };
+
+  /** Unshares everything sent to one chat. */
+  unshareChat = (chat: string): Promise<void> =>
+    this.unshare(this.state.sent.filter((item) => item.sentTo?.chat === chat).map((item) => item.id));
 
   /**
    * Copies files shared with the user into their own drive, in `folder`;

@@ -14,6 +14,8 @@ export interface DriveItem {
   shared?: boolean;
   /** For a shared file sent as part of a folder: its place in it, as "Trip/Day 1". */
   sharedFolder?: string;
+  /** A file the user sent from CloudGram: the chat it's in, by id, and that chat's title. */
+  sentTo?: { chat: string; title: string };
   /** Encrypted in the vault; listed only while it's unlocked. */
   vault?: boolean;
   starred?: boolean;
