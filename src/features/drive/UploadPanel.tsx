@@ -1,5 +1,6 @@
 import { Check, Pause, Play, RotateCw, X } from "lucide-react";
 import type { UploadTask } from "@/core/drive/controller";
+import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
 import { formatSize, formatSpeed, formatTimeLeft } from "@/core/drive/view";
 
 export interface UploadActions {
@@ -14,6 +15,38 @@ export interface UploadActions {
 
 interface UploadPanelProps extends UploadActions {
   uploads: UploadTask[];
+  transfer: TransferStats | null;
+  speed: TransferSpeed;
+  onSpeedChange?: (speed: TransferSpeed) => void;
+}
+
+const SPEEDS: { id: TransferSpeed; label: string }[] = [
+  { id: "standard", label: "Standard" },
+  { id: "fast", label: "Fast" },
+  { id: "max", label: "Max" },
+];
+
+/** Chunks taking this long mean waiting, most likely on Telegram's limits. */
+const SLOW_CHUNK_MS = 4000;
+
+/** "12/16 chunks in flight · 8 connections · 0.9 s per chunk". */
+function TransferLine({ transfer }: { transfer: TransferStats }) {
+  const parts = [`${transfer.chunksInFlight}/${transfer.chunkLimit} chunks in flight`];
+  if (transfer.connections !== null) {
+    parts.push(`${transfer.connections} ${transfer.connections === 1 ? "connection" : "connections"}`);
+  }
+  if (transfer.chunkMs !== null) parts.push(`${(transfer.chunkMs / 1000).toFixed(1)} s per chunk`);
+  const slow = transfer.chunkMs !== null && transfer.chunkMs > SLOW_CHUNK_MS;
+  return (
+    <p className="px-3 pb-1 text-[11px] leading-4 text-(--cg-faint) tabular-nums" aria-live="off">
+      {parts.join(" · ")}
+      {slow && (
+        <span className="block text-(--cg-muted)">
+          Chunks are slow to be accepted: Telegram is probably limiting speed. More connections won’t help with that.
+        </span>
+      )}
+    </p>
+  );
 }
 
 const ICON_BUTTON =
@@ -77,12 +110,12 @@ function TaskButtons({ task, actions }: { task: UploadTask; actions: UploadActio
 }
 
 /** Uploads in progress and recently finished, pinned to the corner. */
-export function UploadPanel({ uploads, ...actions }: UploadPanelProps) {
+export function UploadPanel({ uploads, transfer, speed, onSpeedChange, ...actions }: UploadPanelProps) {
   if (uploads.length === 0) return null;
   const active = uploads.filter(isActive);
   const paused = uploads.filter((t) => t.status === "paused");
   const finished = uploads.length - active.length - paused.length;
-  const speed = uploads.reduce((sum, t) => sum + (t.status === "uploading" ? (t.bytesPerSecond ?? 0) : 0), 0);
+  const totalSpeed = uploads.reduce((sum, t) => sum + (t.status === "uploading" ? (t.bytesPerSecond ?? 0) : 0), 0);
   const title =
     active.length > 0
       ? `Uploading ${active.length} ${active.length === 1 ? "file" : "files"}`
@@ -97,7 +130,7 @@ export function UploadPanel({ uploads, ...actions }: UploadPanelProps) {
     >
       <header className="flex items-center gap-3 px-3 py-2">
         <h2 className="text-sm font-semibold">{title}</h2>
-        {speed > 0 && <span className="text-xs text-(--cg-muted)" aria-label="Upload speed">{formatSpeed(speed)}</span>}
+        {totalSpeed > 0 && <span className="text-xs text-(--cg-muted)" aria-label="Upload speed">{formatSpeed(totalSpeed)}</span>}
         <span className="ml-auto flex items-center gap-3">
           {active.some((t) => t.status !== "saving") && (
             <button type="button" onClick={actions.onPauseAll} className={TEXT_BUTTON}>Pause all</button>
@@ -110,6 +143,26 @@ export function UploadPanel({ uploads, ...actions }: UploadPanelProps) {
           )}
         </span>
       </header>
+      {onSpeedChange && (
+        <div className="flex items-center gap-2 px-3 pb-1">
+          <span id="upload-speed-label" className="text-xs text-(--cg-muted)">Speed</span>
+          <div role="radiogroup" aria-labelledby="upload-speed-label" className="flex rounded-full bg-(--cg-field) p-0.5">
+            {SPEEDS.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={speed === id}
+                onClick={() => onSpeedChange(id)}
+                className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${speed === id ? "bg-(--cg-accent) text-(--cg-on-accent)" : "text-(--cg-muted) hover:text-(--cg-text)"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {transfer && <TransferLine transfer={transfer} />}
       <ul className="min-h-0 overflow-y-auto">
         {uploads.map((task) => {
           const fraction = task.size > 0 ? task.sentBytes / task.size : 0;

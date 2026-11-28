@@ -11,10 +11,21 @@
  * and handles rate limits and reconnects. Over the main connection, uploads
  * crawl and get in the way of other requests. `_files` is not documented API;
  * teleproto is pinned to an exact version for this reason.
+ *
+ * One limit on chunks in flight is shared by every upload, so several files
+ * at once fill gaps (such as the wait while a message is posted) instead of
+ * piling more onto the connections.
  */
 import { Api, helpers, type TelegramClient } from "teleproto";
+import type { DownloadPoolOptions } from "teleproto/client/TelegramBaseClient";
 import type { ChannelLog, LogEntry } from "@/core/ports/channelLog";
-import type { FileStore, PartUpload, StorageChannel } from "@/core/ports/storage";
+import type {
+  FileStore,
+  PartUpload,
+  StorageChannel,
+  TransferSpeed,
+  TransferStats,
+} from "@/core/ports/storage";
 import { AuthError } from "@/core/ports/telegramAuth";
 import { toAuthError } from "./errors";
 
@@ -25,8 +36,18 @@ export const MAX_FILE_PARTS = 4000;
 /** Larger files must be sent with saveBigFilePart. */
 const MAX_PART_BYTES = UPLOAD_PART_BYTES * MAX_FILE_PARTS;
 const BIG_FILE_BYTES = 10 * 1024 * 1024;
-/** Chunks in flight at once: 4 MB, as the library's own uploader uses. */
-export const UPLOAD_WORKERS = 8;
+/**
+ * Upload connections and chunks in flight, per speed setting. Standard copies
+ * the official apps (4 MB in flight; 4 to 8 connections, by data center and
+ * Premium). Higher settings can be faster on a fast line, or draw rate limits.
+ */
+export const SPEED_PROFILES: Record<TransferSpeed, { connections?: number; chunksInFlight: number }> = {
+  standard: { chunksInFlight: 8 },
+  fast: { connections: 8, chunksInFlight: 16 },
+  max: { connections: 16, chunksInFlight: 32 },
+};
+/** Chunk times averaged for the stats. */
+const CHUNK_TIME_SAMPLES = 32;
 const HISTORY_PAGE = 100;
 const MAX_ATTEMPTS = 5;
 /** Longer waits are reported instead of slept through. */
@@ -34,6 +55,61 @@ const MAX_FLOOD_SLEEP_SECONDS = 60;
 
 export interface StorageOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  now?: () => number;
+}
+
+/**
+ * The connection settings handed to the client. The library reads them on each
+ * request, so a changed speed applies at once, even mid-upload.
+ */
+export const transferPool: DownloadPoolOptions & { upload: { sessions?: number } } = { upload: {} };
+
+/** Counts chunks in flight. The limit can change while chunks wait. */
+export class ChunkSlots {
+  active = 0;
+  private waiting: { resolve: () => void; reject: (reason: unknown) => void }[] = [];
+
+  constructor(public limit: number) {}
+
+  setLimit(limit: number): void {
+    this.limit = limit;
+    this.wake();
+  }
+
+  acquire(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (this.active < this.limit) {
+      this.active++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve: () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        },
+        reject,
+      };
+      const onAbort = () => {
+        this.waiting = this.waiting.filter((w) => w !== waiter);
+        reject(signal?.reason);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.waiting.push(waiter);
+    });
+  }
+
+  release(): void {
+    this.active--;
+    this.wake();
+  }
+
+  private wake(): void {
+    while (this.active < this.limit && this.waiting.length) {
+      this.active++;
+      this.waiting.shift()!.resolve();
+    }
+  }
 }
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -66,9 +142,14 @@ export function sentMessageId(result: unknown, randomId: ReturnType<typeof helpe
 export function createTeleprotoStorage(
   connected: () => Promise<TelegramClient>,
   channelId: string,
-  { sleep = defaultSleep }: StorageOptions = {}
+  { sleep = defaultSleep, now = () => performance.now() }: StorageOptions = {}
 ): StorageChannel {
   let channel: Promise<Api.Channel> | null = null;
+  let speed: TransferSpeed = "standard";
+  const slots = new ChunkSlots(SPEED_PROFILES.standard.chunksInFlight);
+  /** How long recent chunks took, including any wait Telegram imposed. */
+  const chunkTimes: number[] = [];
+  let lastClient: TelegramClient | null = null;
   /** Chunks confirmed by Telegram for parts not posted yet, by resume key. */
   const resumable = new Map<string, { fileId: ReturnType<typeof helpers.generateRandomLong>; size: number; saved: Set<number> }>();
 
@@ -168,11 +249,32 @@ export function createTeleprotoStorage(
   const files: FileStore = {
     maxPartBytes: MAX_PART_BYTES,
 
+    setSpeed(next) {
+      speed = next;
+      const profile = SPEED_PROFILES[next];
+      transferPool.upload.sessions = profile.connections;
+      slots.setLimit(profile.chunksInFlight);
+    },
+
+    stats(): TransferStats {
+      const connections = lastClient
+        ? lastClient._files.sessionCount("upload", lastClient.session.dcId)
+        : (SPEED_PROFILES[speed].connections ?? null);
+      return {
+        speed,
+        chunksInFlight: slots.active,
+        chunkLimit: slots.limit,
+        connections,
+        chunkMs: chunkTimes.length ? chunkTimes.reduce((a, b) => a + b, 0) / chunkTimes.length : null,
+      };
+    },
+
     async uploadPart({ name, type, source, resumeKey, onProgress, signal }: PartUpload) {
       if (source.size <= 0 || source.size > MAX_PART_BYTES) {
         throw new AuthError("unknown", undefined, `part of ${source.size} bytes`);
       }
       const client = await connected();
+      lastClient = client;
       const target = await peer();
       const total = Math.ceil(source.size / UPLOAD_PART_BYTES);
       const big = source.size > BIG_FILE_BYTES;
@@ -186,7 +288,7 @@ export function createTeleprotoStorage(
         : { fileId: helpers.generateRandomLong(true), size: source.size, saved: new Set<number>() };
       if (resumeKey) resumable.set(resumeKey, upload);
 
-      /** Sends every chunk Telegram has not confirmed, four at a time. */
+      /** Sends every chunk Telegram has not confirmed, within the shared limit. */
       const sendChunks = async () => {
         const pending = Array.from({ length: total }, (_, chunk) => chunk).filter((c) => !upload.saved.has(c));
         let sent = [...upload.saved].reduce((sum, chunk) => sum + chunkSize(chunk), 0);
@@ -198,12 +300,17 @@ export function createTeleprotoStorage(
         let next = 0;
         const worker = async () => {
           while (next < pending.length) {
-            stop.signal.throwIfAborted();
+            await slots.acquire(stop.signal);
+            if (next >= pending.length) {
+              slots.release();
+              break;
+            }
             const chunk = pending[next++];
             const offset = chunk * UPLOAD_PART_BYTES;
-            const bytes = helpers.asBuffer(await source.read(offset, chunkSize(chunk)));
             let ok: boolean;
+            const started = now();
             try {
+              const bytes = helpers.asBuffer(await source.read(offset, chunkSize(chunk)));
               // Retries, rate limits and reconnects are handled in here.
               ok = await client._files.run(
                 "upload",
@@ -216,16 +323,21 @@ export function createTeleprotoStorage(
               );
             } catch (error) {
               throw stop.signal.aborted ? stop.signal.reason : toAuthError(error);
+            } finally {
+              slots.release();
             }
             if (!ok) throw new AuthError("unknown", undefined, `chunk ${chunk} was not saved`);
+            chunkTimes.push(now() - started);
+            if (chunkTimes.length > CHUNK_TIME_SAMPLES) chunkTimes.shift();
             upload.saved.add(chunk);
-            sent += bytes.length;
+            sent += chunkSize(chunk);
             onProgress?.(sent);
           }
         };
         try {
           await Promise.all(
-            Array.from({ length: Math.min(UPLOAD_WORKERS, pending.length) }, () =>
+            // As many workers as the highest limit; the slots decide how many run.
+            Array.from({ length: Math.min(SPEED_PROFILES.max.chunksInFlight, pending.length) }, () =>
               worker().catch((error) => {
                 stop.abort(error);
                 throw error;

@@ -2,6 +2,7 @@ import "./theme.css";
 import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { LayoutGrid, List } from "lucide-react";
 import type { UploadTask } from "@/core/drive/controller";
+import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
 import type {
   DriveItem,
   PinnedFolder,
@@ -28,6 +29,9 @@ export interface DriveScreenProps {
   /** Stores picked or dropped files in `folder`. Leave out to disable uploads. */
   onUpload?: (files: File[], folder: string) => void;
   uploads?: UploadTask[];
+  transfer?: TransferStats | null;
+  uploadSpeed?: TransferSpeed;
+  onUploadSpeedChange?: (speed: TransferSpeed) => void;
   uploadActions?: UploadActions;
   /** Shown instead of the file list while the catalog loads or fails to. */
   loadState?: { status: "loading" | "error"; message: string; onRetry?: () => void };
@@ -48,6 +52,7 @@ const VIEWS = [
 export function DriveScreen(props: DriveScreenProps) {
   const { items, folderPaths, pinned, storage, newMenu: menu = {} } = props;
   const { onUpload, uploads = [], uploadActions, loadState } = props;
+  const { transfer = null, uploadSpeed = "standard", onUploadSpeedChange } = props;
   const { theme, onThemeChange, view, onViewChange, onLogout } = props;
   const dark = theme === "dark";
   const [section, setSection] = useState<Section>("my-files");
@@ -251,7 +256,15 @@ export function DriveScreen(props: DriveScreenProps) {
           }}
         />
       )}
-      {uploadActions && <UploadPanel uploads={uploads} {...uploadActions} />}
+      {uploadActions && (
+        <UploadPanel
+          uploads={uploads}
+          transfer={transfer}
+          speed={uploadSpeed}
+          onSpeedChange={onUploadSpeedChange}
+          {...uploadActions}
+        />
+      )}
     </div>
   );
 }

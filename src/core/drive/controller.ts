@@ -10,7 +10,7 @@
  * Cancelling, or clearing a failed upload from the list, deletes them.
  */
 import { AuthError } from "../ports/telegramAuth";
-import type { ByteSource, LocalFile, StorageChannel } from "../ports/storage";
+import type { ByteSource, LocalFile, StorageChannel, TransferSpeed, TransferStats } from "../ports/storage";
 import { describeError } from "../auth/messages";
 import { Catalog, encodeEntry, MAX_ENTRY_LENGTH, type AddFileEntry } from "./catalog";
 import type { DriveItem, StoredPart } from "./types";
@@ -41,12 +41,22 @@ export interface DriveState {
   error: string | null;
   items: DriveItem[];
   uploads: UploadTask[];
+  /** What the transfers are doing, while any upload runs. */
+  transfer: TransferStats | null;
 }
 
 export interface DriveOptions {
   newId?: () => string;
   now?: () => number;
+  /** Files uploaded at the same time. */
+  parallelUploads?: number;
 }
+
+/**
+ * A few files at once keep the connections busy between one file's last chunk
+ * and the next file's first, which matters most for many small files.
+ */
+export const PARALLEL_UPLOADS = 3;
 
 /** Speed is averaged over this much recent time, so it doesn't jump with every part. */
 export const SPEED_WINDOW_MS = 5000;
@@ -70,7 +80,7 @@ export class SpeedMeter {
   }
 }
 
-const INITIAL: DriveState = { status: "loading", error: null, items: [], uploads: [] };
+const INITIAL: DriveState = { status: "loading", error: null, items: [], uploads: [], transfer: null };
 
 /** Byte ranges of at most `max` bytes covering `size` bytes. */
 export function splitIntoParts(size: number, max: number): { offset: number; length: number }[] {
@@ -115,7 +125,8 @@ export class DriveController {
   /** Parts already stored for unfinished uploads, kept to resume from. */
   private readonly stored = new Map<string, StoredPart[]>();
   private loading: Promise<void> | null = null;
-  private pumping = false;
+  private running = 0;
+  private readonly parallel: number;
   private readonly newId: () => string;
   private readonly now: () => number;
 
@@ -125,6 +136,7 @@ export class DriveController {
   ) {
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.now = options.now ?? Date.now;
+    this.parallel = Math.max(1, options.parallelUploads ?? PARALLEL_UPLOADS);
   }
 
   getState = (): DriveState => this.state;
@@ -196,6 +208,12 @@ export class DriveController {
     void this.pump();
   };
 
+  /** Applies at once, including to uploads under way. */
+  setSpeed = (speed: TransferSpeed): void => {
+    this.storage.files.setSpeed?.(speed);
+    this.refreshTransfer();
+  };
+
   /** Cancels every upload, for example when the user signs out. */
   cancelAll = (): void => {
     for (const task of this.state.uploads) this.cancel(task.id);
@@ -226,20 +244,27 @@ export class DriveController {
     }
   }
 
-  /** Uploads queued files one at a time, in the order they were added. */
+  /** Starts queued files, in the order they were added, up to the parallel limit. */
   private async pump(): Promise<void> {
-    if (this.pumping) return;
-    this.pumping = true;
-    try {
-      // Entries appended while the log is read could be mistaken for ones already seen.
-      await this.loading;
-      let next: UploadTask | undefined;
-      while ((next = this.state.uploads.find((task) => task.status === "queued"))) {
-        await this.uploadOne(next);
-      }
-    } finally {
-      this.pumping = false;
+    // Entries appended while the log is read could be mistaken for ones already seen.
+    await this.loading;
+    while (this.running < this.parallel) {
+      const next = this.state.uploads.find((task) => task.status === "queued");
+      if (!next) return;
+      this.running++;
+      // Claimed now, so the next pass doesn't pick it again.
+      this.update(next.id, { status: "uploading" });
+      void this.uploadOne(next).finally(() => {
+        this.running--;
+        this.refreshTransfer();
+        void this.pump();
+      });
     }
+  }
+
+  private refreshTransfer(): void {
+    const busy = this.state.uploads.some((task) => task.status === "uploading");
+    this.set({ transfer: busy ? (this.storage.files.stats?.() ?? null) : null });
   }
 
   private async uploadOne(task: UploadTask): Promise<void> {
@@ -260,6 +285,7 @@ export class DriveController {
     const progress = (sentBytes: number) => {
       meter.add(this.now(), sentBytes);
       this.update(task.id, { sentBytes, bytesPerSecond: meter.bytesPerSecond });
+      this.refreshTransfer();
     };
     this.update(task.id, { status: "uploading", sentBytes: done, bytesPerSecond: null, error: null });
     try {
@@ -296,8 +322,10 @@ export class DriveController {
       const text = encodeEntry(entry);
       if (text.length > MAX_ENTRY_LENGTH) throw new UploadError("The file name is too long to store.");
       this.update(task.id, { status: "saving", bytesPerSecond: null });
-      const messageId = await this.storage.log.append(text);
-      this.catalog.applyLog({ messageId, text });
+      await this.storage.log.append(text);
+      // Applied directly, not by message id: with uploads in parallel, entries
+      // can come back out of order. A later refresh reads them again, harmlessly.
+      this.catalog.apply(entry);
       this.set({ items: this.catalog.items });
       this.files.delete(task.id);
       this.stored.delete(task.id);

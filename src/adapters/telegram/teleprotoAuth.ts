@@ -8,7 +8,7 @@ import {
   type TelegramAuth,
 } from "@/core/ports/telegramAuth";
 import { toAuthError } from "./errors";
-import { createTeleprotoStorage } from "./teleprotoStorage";
+import { createTeleprotoStorage, transferPool } from "./teleprotoStorage";
 
 export const CHANNEL_TITLE = "CloudGram Storage";
 const CHANNEL_ABOUT = "Files stored by CloudGram. Deleting this channel deletes them.";
@@ -24,6 +24,8 @@ export function createClient(config: TelegramConfig, session: string): TelegramC
     // Show rate-limit waits to the user instead of sleeping silently.
     floodSleepThreshold: 0,
     testServers: config.testServers,
+    // Upload connections; the speed setting changes it in place.
+    downloadPool: transferPool,
     deviceModel: "CloudGram Web",
     appVersion: "0.1.0",
   });

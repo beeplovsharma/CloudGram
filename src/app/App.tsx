@@ -23,6 +23,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
     void drive.load();
     return drive.cancelAll;
   }, [drive]);
+  useEffect(() => drive.setSpeed(preferences.uploadSpeed), [drive, preferences.uploadSpeed]);
   // Closing the tab would stop uploads part way, and paused ones can't resume after it.
   const uploading = state.uploads.some((t) => ["queued", "uploading", "saving", "paused"].includes(t.status));
   useEffect(() => {
@@ -53,6 +54,9 @@ function Drive({ preferences }: { preferences: Preferences }) {
       }}
       onUpload={(files, folder) => drive.upload(files.map(fromBrowserFile), folder)}
       uploads={state.uploads}
+      transfer={state.transfer}
+      uploadSpeed={preferences.uploadSpeed}
+      onUploadSpeedChange={preferences.setUploadSpeed}
       uploadActions={{
         onPause: drive.pause,
         onResume: drive.resume,

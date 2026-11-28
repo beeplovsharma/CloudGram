@@ -28,6 +28,20 @@ export interface PartUpload {
   signal?: AbortSignal;
 }
 
+/** How hard uploads push: more connections and chunks in flight. */
+export type TransferSpeed = "standard" | "fast" | "max";
+
+/** What the transfers are doing, to tell what limits the speed. */
+export interface TransferStats {
+  speed: TransferSpeed;
+  chunksInFlight: number;
+  chunkLimit: number;
+  /** Upload connections in use, or null before the first upload. */
+  connections: number | null;
+  /** Recent average time per chunk, waits included; null before any. */
+  chunkMs: number | null;
+}
+
 /**
  * Files stored as document messages in the storage channel.
  * Adapters: Telegram client, in-memory fake for demo mode and tests.
@@ -37,6 +51,9 @@ export interface FileStore {
   readonly maxPartBytes: number;
   /** Uploads one part as its own message. Resolves to the message id. */
   uploadPart(part: PartUpload): Promise<number>;
+  /** Applies at once, including to uploads under way. */
+  setSpeed?(speed: TransferSpeed): void;
+  stats?(): TransferStats;
   /** Removes messages, such as the parts of an upload that was cancelled. */
   deleteMessages(messageIds: number[]): Promise<void>;
 }

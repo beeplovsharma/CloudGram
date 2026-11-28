@@ -2,15 +2,17 @@
  * Runs the storage adapter against a stand-in client, using the library's real
  * request and response types. Nothing here contacts Telegram.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Api, helpers, type TelegramClient } from "teleproto";
 import type { ByteSource } from "@/core/ports/storage";
 import {
   createTeleprotoStorage,
   MAX_FILE_PARTS,
   sentMessageId,
+  ChunkSlots,
+  SPEED_PROFILES,
+  transferPool,
   UPLOAD_PART_BYTES,
-  UPLOAD_WORKERS,
 } from "../teleprotoStorage";
 
 const CHANNEL_ID = "777";
@@ -57,6 +59,7 @@ function setup(invoke: (request: any) => unknown = () => true) {
         requests.push(request);
         return invoke(request);
       }),
+      sessionCount: vi.fn(() => transferPool.upload.sessions ?? 4),
     },
     getDialogs: vi.fn(async () => [{ entity: channel() }]),
   };
@@ -135,19 +138,45 @@ describe("uploading a part", () => {
     expect(client.invoke.mock.calls.map(([r]) => r.className)).toEqual(["messages.SendMedia"]);
   });
 
-  it("keeps up to 8 chunks in flight", async () => {
-    let inFlight = 0;
-    let peak = 0;
-    const { storage, client } = setup(respond);
-    client._files.run.mockImplementation(async (_kind: string, _dc: number, build: () => any) => {
+  /** Counts chunks in flight at once. */
+  function measured() {
+    const env = setup(respond);
+    const flight = { now: 0, peak: 0 };
+    env.client._files.run.mockImplementation(async (_kind: string, _dc: number, build: () => any) => {
       build();
-      peak = Math.max(peak, ++inFlight);
+      flight.peak = Math.max(flight.peak, ++flight.now);
       await new Promise((r) => setTimeout(r));
-      inFlight--;
+      flight.now--;
       return true;
     });
+    return { ...env, flight };
+  }
+
+  it("keeps 8 chunks in flight at the standard speed", async () => {
+    const { storage, flight } = measured();
     await storage.files.uploadPart({ name: "a", type: "", source: source(20 * 1024 * KB) });
-    expect(peak).toBe(UPLOAD_WORKERS);
+    expect(flight.peak).toBe(SPEED_PROFILES.standard.chunksInFlight);
+  });
+
+  it("shares that limit between uploads running at once", async () => {
+    const { storage, flight } = measured();
+    await Promise.all([
+      storage.files.uploadPart({ name: "a", type: "", source: source(20 * 1024 * KB) }),
+      storage.files.uploadPart({ name: "b", type: "", source: source(20 * 1024 * KB) }),
+    ]);
+    expect(flight.peak).toBe(8);
+  });
+
+  it("uses more connections and chunks at higher speeds, and reports them", async () => {
+    const { storage, flight } = measured();
+    storage.files.setSpeed!("max");
+    expect(transferPool.upload.sessions).toBe(16);
+    await storage.files.uploadPart({ name: "a", type: "", source: source(20 * 1024 * KB) });
+    expect(flight.peak).toBe(32);
+    expect(storage.files.stats!()).toMatchObject({ speed: "max", chunkLimit: 32, connections: 16, chunksInFlight: 0 });
+    expect(storage.files.stats!().chunkMs).toEqual(expect.any(Number));
+    storage.files.setSpeed!("standard");
+    expect(transferPool.upload.sessions).toBeUndefined();
   });
 
   it("waits out a short rate limit when posting the message", async () => {
@@ -186,6 +215,44 @@ describe("uploading a part", () => {
     ).rejects.toThrow("cancelled");
     expect(requests.filter((r) => r instanceof Api.upload.SaveFilePart).length).toBeLessThan(10);
     expect(requests.some((r) => r instanceof Api.messages.SendMedia)).toBe(false);
+  });
+});
+
+afterEach(() => {
+  transferPool.upload.sessions = undefined;
+});
+
+describe("ChunkSlots", () => {
+  it("makes callers wait for a free slot", async () => {
+    const slots = new ChunkSlots(1);
+    await slots.acquire();
+    let second = false;
+    const waiting = slots.acquire().then(() => (second = true));
+    await Promise.resolve();
+    expect(second).toBe(false);
+    slots.release();
+    await waiting;
+    expect(slots.active).toBe(1);
+  });
+
+  it("lets waiters in when the limit rises", async () => {
+    const slots = new ChunkSlots(1);
+    await slots.acquire();
+    const waiting = slots.acquire();
+    slots.setLimit(2);
+    await waiting;
+    expect(slots.active).toBe(2);
+  });
+
+  it("stops waiting when aborted, without taking a slot", async () => {
+    const slots = new ChunkSlots(1);
+    await slots.acquire();
+    const abort = new AbortController();
+    const waiting = slots.acquire(abort.signal);
+    abort.abort(new Error("paused"));
+    await expect(waiting).rejects.toThrow("paused");
+    slots.release();
+    expect(slots.active).toBe(0);
   });
 });
 

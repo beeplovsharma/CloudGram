@@ -59,7 +59,21 @@ account sees the same drive.
   closes.
 - Each upload shows its speed (averaged over the last 5 s) and time left; the
   panel header shows the total.
-- Uploads run one file at a time; pausing one starts the next. Short Telegram rate limits (up to 60 s) are
+- **Speed:** three files upload at once and share one limit on chunks in
+  flight, so parallel files fill idle gaps rather than overloading the
+  connections. The upload panel's speed setting picks the limit, and it
+  applies immediately, even mid-upload:
+
+  | Setting  | Upload connections            | Chunks in flight |
+  | -------- | ----------------------------- | ---------------- |
+  | Standard | library default (4–8, as the official apps) | 8 (4 MB)  |
+  | Fast     | 8                             | 16 (8 MB)        |
+  | Max      | 16                            | 32 (16 MB)       |
+
+  The panel shows chunks in flight, connections and the average time per
+  chunk. If chunks take over 4 s each, Telegram is most likely throttling
+  (it does for accounts without Premium), and more connections won't help.
+- Pausing one upload starts the next queued one. Short Telegram rate limits (up to 60 s) are
   waited out; longer ones fail the upload, and it can be retried. Closing the
   tab mid-upload asks for confirmation.
 - Demo mode keeps uploads in memory until the page reloads.

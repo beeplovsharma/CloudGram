@@ -19,9 +19,9 @@ function localFile(name: string, size: number, type = "text/plain"): LocalFile &
   };
 }
 
-function setup(storage: StorageChannel = createMemoryStorage()) {
+function setup(storage: StorageChannel = createMemoryStorage(), parallelUploads?: number) {
   let ids = 0;
-  const drive = new DriveController(storage, { newId: () => `id-${++ids}`, now: () => 1000 });
+  const drive = new DriveController(storage, { newId: () => `id-${++ids}`, now: () => 1000, parallelUploads });
   return { drive, storage };
 }
 
@@ -120,8 +120,8 @@ describe("uploading", () => {
     ]);
   });
 
-  it("uploads one file at a time, in order", async () => {
-    const { drive, storage } = setup();
+  it("uploads one file at a time, in order, when limited to one", async () => {
+    const { drive, storage } = setup(createMemoryStorage(), 1);
     const upload = vi.spyOn(storage.files, "uploadPart");
     drive.upload([localFile("a", 1), localFile("b", 1)], "/");
     expect(drive.getState().uploads.map((t) => t.status)).toEqual(["queued", "queued"]);
@@ -255,7 +255,7 @@ describe("pausing and resuming", () => {
 
   it("starts the next queued file while one is paused", async () => {
     const { storage, calls, release } = gated(100);
-    const { drive } = setup(storage);
+    const { drive } = setup(storage, 1);
     drive.upload([localFile("a", 1), localFile("b", 1)], "/");
     await new Promise((r) => setTimeout(r));
     drive.pause("id-1");
@@ -346,5 +346,63 @@ describe("upload speed", () => {
     await settled(drive);
     expect(speeds.some((speed) => speed !== null && speed > 0)).toBe(true);
     expect(drive.getState().uploads[0].bytesPerSecond).toBeNull();
+  });
+});
+
+describe("parallel uploads", () => {
+  it("runs up to three files at once and starts the next as one finishes", async () => {
+    const storage = createMemoryStorage();
+    const gates = new Map<string, () => void>();
+    const real = storage.files.uploadPart;
+    vi.spyOn(storage.files, "uploadPart").mockImplementation(async (part) => {
+      await new Promise<void>((resolve) => gates.set(part.name, resolve));
+      return real(part);
+    });
+    const { drive } = setup(storage);
+    drive.upload(["a", "b", "c", "d"].map((name) => localFile(name, 1)), "/");
+    await vi.waitFor(() => expect([...gates.keys()]).toEqual(["a", "b", "c"]));
+    expect(drive.getState().uploads.map((t) => t.status)).toEqual(["uploading", "uploading", "uploading", "queued"]);
+    gates.get("b")!();
+    await vi.waitFor(() => expect(gates.has("d")).toBe(true));
+    for (const name of ["a", "c", "d"]) gates.get(name)!();
+    await settled(drive);
+    expect(drive.getState().items).toHaveLength(4);
+  });
+
+  it("keeps every file when catalog entries come back out of order", async () => {
+    const storage = createMemoryStorage();
+    const append = storage.log.append;
+    let calls = 0;
+    // The first entry is acknowledged after the second.
+    vi.spyOn(storage.log, "append").mockImplementation(async (text) => {
+      const id = await append(text);
+      if (calls++ === 0) await new Promise((r) => setTimeout(r, 5));
+      return id;
+    });
+    const { drive } = setup(storage);
+    await drive.load();
+    drive.upload([localFile("a", 1), localFile("b", 1)], "/");
+    await settled(drive);
+    expect(drive.getState().items.map((i) => i.name).sort()).toEqual(["a", "b"]);
+    await drive.load();
+    expect(drive.getState().items.map((i) => i.name).sort()).toEqual(["a", "b"]);
+  });
+});
+
+describe("transfer stats and speed", () => {
+  it("passes the speed to storage and shows stats only while uploading", async () => {
+    const storage = createMemoryStorage();
+    const stats = { speed: "fast" as const, chunksInFlight: 3, chunkLimit: 16, connections: 8, chunkMs: 900 };
+    storage.files.setSpeed = vi.fn();
+    storage.files.stats = vi.fn(() => stats);
+    const { drive } = setup(storage);
+    drive.setSpeed("fast");
+    expect(storage.files.setSpeed).toHaveBeenCalledWith("fast");
+    const seen: unknown[] = [];
+    drive.subscribe(() => seen.push(drive.getState().transfer));
+    drive.upload([localFile("a", 1)], "/");
+    await settled(drive);
+    await vi.waitFor(() => expect(drive.getState().transfer).toBeNull());
+    expect(seen).toContainEqual(stats);
   });
 });
