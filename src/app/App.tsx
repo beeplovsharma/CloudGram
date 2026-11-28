@@ -4,7 +4,7 @@ import { fromBrowserFile } from "@/adapters/browser/localFile";
 import { buildSampleDrive } from "@/adapters/sample/sampleDrive";
 import { DEMO_NOTICES } from "@/adapters/telegram/demoAuth";
 import { DriveController } from "@/core/drive/controller";
-import { totalBytes } from "@/core/drive/view";
+import { storageByKind, totalBytes } from "@/core/drive/view";
 import { LoginScreen } from "@/features/auth/LoginScreen";
 import { DriveScreen } from "@/features/drive/DriveScreen";
 import { usePreferences } from "./preferences";
@@ -54,7 +54,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
       items={items}
       folderPaths={state.folders}
       pinned={sample.pinned}
-      storage={{ usedBytes: totalBytes(items) }}
+      storage={{ usedBytes: totalBytes(items), byKind: storageByKind(items) }}
       newMenu={{
         note: demoMode
           ? "Demo mode: uploads stay in this tab only and vanish on reload."
@@ -65,6 +65,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
       downloads={state.downloads}
       onDownload={drive.download}
       downloadBlocked={drive.canDownload}
+      thumbnail={drive.thumbnail}
       transfer={state.transfer}
       uploadSpeed={state.speed}
       onUploadSpeedChange={preferences.setUploadSpeed}

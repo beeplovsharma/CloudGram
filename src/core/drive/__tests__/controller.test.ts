@@ -687,3 +687,41 @@ describe("downloading", () => {
     expect(drive.getState().downloads).toEqual([]);
   });
 });
+
+describe("previews", () => {
+  const picture = (name: string, type: string, preview: Uint8Array | null): LocalFile => ({
+    name,
+    type,
+    size: 10,
+    thumbnail: async () => preview,
+    read: async (_, length) => new Uint8Array(length),
+  });
+
+  it("stores the preview with the first part and fetches it once", async () => {
+    const storage = createMemoryStorage();
+    const fetch = vi.spyOn(storage.files, "thumbnail");
+    const { drive } = setup(storage);
+    await drive.load();
+    drive.upload([picture("cat.jpg", "image/jpeg", new Uint8Array([9, 9]))], "/");
+    await settled(drive);
+    const [item] = drive.getState().items;
+    expect([...(await drive.thumbnail(item))!]).toEqual([9, 9]);
+    await drive.thumbnail(item);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for none for other kinds of file, and uploads without one if making it fails", async () => {
+    const storage = createMemoryStorage();
+    const fetch = vi.spyOn(storage.files, "thumbnail");
+    const { drive } = setup(storage);
+    await drive.load();
+    const broken: LocalFile = { ...picture("b.png", "image/png", null), thumbnail: () => Promise.reject(new Error("decode")) };
+    drive.upload([picture("notes.txt", "text/plain", null), broken], "/");
+    await settled(drive);
+    expect(drive.getState().uploads.map((t) => t.status)).toEqual(["done", "done"]);
+    const [notes, image] = drive.getState().items;
+    expect(await drive.thumbnail(notes)).toBeNull();
+    expect(await drive.thumbnail(image)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});

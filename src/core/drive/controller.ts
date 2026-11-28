@@ -26,6 +26,7 @@ import {
   type AddFileEntry,
   type CatalogEntry,
 } from "./catalog";
+import { hasPreview } from "./view";
 import type { DriveItem, StoredPart } from "./types";
 
 export type UploadStatus =
@@ -198,6 +199,8 @@ export class DriveController {
   private readonly files = new Map<string, LocalFile>();
   private readonly aborts = new Map<string, AbortController>();
   private readonly downloadAborts = new Map<string, AbortController>();
+  /** Previews by the message holding a file's first part; stored files never change. */
+  private readonly thumbnails = new Map<number, Promise<Uint8Array | null>>();
   /** Parts already stored for unfinished uploads, kept to resume from. */
   private readonly stored = new Map<string, StoredPart[]>();
   private loading: Promise<void> | null = null;
@@ -291,6 +294,25 @@ export class DriveController {
     if (!task || (task.status !== "failed" && task.status !== "cancelled") || !this.files.has(id)) return;
     this.update(id, { status: "queued", sentBytes: sizeOf(this.stored.get(id) ?? []), error: null });
     void this.pump();
+  };
+
+  /**
+   * A file's preview as JPEG bytes, or null when it has none. Fetched once per
+   * file and kept; a failed fetch is tried again next time.
+   */
+  thumbnail = (item: DriveItem): Promise<Uint8Array | null> => {
+    const first = item.parts?.[0];
+    const fetch = this.storage.files.thumbnail?.bind(this.storage.files);
+    if (!first || !fetch || !hasPreview(item)) return Promise.resolve(null);
+    let preview = this.thumbnails.get(first.messageId);
+    if (!preview) {
+      preview = fetch(first.messageId).catch(() => {
+        this.thumbnails.delete(first.messageId);
+        return null;
+      });
+      this.thumbnails.set(first.messageId, preview);
+    }
+    return preview;
   };
 
   /** Whether `item` can be saved here, or why not: for disabling the menu option. */
@@ -587,6 +609,8 @@ export class DriveController {
     };
     this.update(task.id, { status: "uploading", sentBytes: done, bytesPerSecond: null, error: null });
     try {
+      // Only the first part carries the preview; a missing one is no reason to fail.
+      const thumbnail = parts.length === 0 && file.thumbnail ? await file.thumbnail().catch(() => null) : null;
       for (let index = parts.length; index < ranges.length; index++) {
         const range = ranges[index];
         abort.signal.throwIfAborted();
@@ -595,6 +619,7 @@ export class DriveController {
           type: file.type,
           source: sliceSource(file, range.offset, range.length),
           resumeKey: `${task.id}/${index}`,
+          thumbnail: index === 0 ? (thumbnail ?? undefined) : undefined,
           signal: abort.signal,
           onProgress: (sent) => {
             if (!abort.signal.aborted) progress(done + Math.min(sent, range.length));

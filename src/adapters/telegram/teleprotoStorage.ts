@@ -16,7 +16,7 @@
  * at once fill gaps (such as the wait while a message is posted) instead of
  * piling more onto the connections.
  */
-import { Api, helpers, type TelegramClient } from "teleproto";
+import { Api, helpers, utils, type TelegramClient } from "teleproto";
 import type { DownloadPoolOptions } from "teleproto/client/TelegramBaseClient";
 import type { ChannelLog, LogEntry } from "@/core/ports/channelLog";
 import type {
@@ -49,6 +49,12 @@ export const SPEED_PROFILES: Record<TransferSpeed, { connections?: number; chunk
 /** Chunk times averaged for the stats. */
 const CHUNK_TIME_SAMPLES = 32;
 const HISTORY_PAGE = 100;
+/** Messages asked for in one request when looking up previews. */
+const THUMBNAIL_BATCH = 100;
+/** Preview downloads at once, so a screen of them doesn't crowd out transfers. */
+const THUMBNAIL_DOWNLOADS = 4;
+/** Telegram ignores document previews larger than this. */
+const MAX_THUMBNAIL_BYTES = 200 * 1024;
 const MAX_ATTEMPTS = 5;
 /** Longer waits are reported instead of slept through. */
 const MAX_FLOOD_SLEEP_SECONDS = 60;
@@ -246,6 +252,51 @@ export function createTeleprotoStorage(
     },
   };
 
+  /** Messages wanted for their previews, gathered so they're asked for together. */
+  let wanted = new Map<number, { resolve: (m: Api.Message | undefined) => void; reject: (e: unknown) => void }[]>();
+  let flushing = false;
+
+  function documentMessage(messageId: number): Promise<Api.Message | undefined> {
+    return new Promise((resolve, reject) => {
+      const waiters = wanted.get(messageId) ?? [];
+      waiters.push({ resolve, reject });
+      wanted.set(messageId, waiters);
+      if (!flushing) {
+        flushing = true;
+        // Everything asked for in this turn goes out together.
+        setTimeout(() => void flush(), 0);
+      }
+    });
+  }
+
+  async function flush(): Promise<void> {
+    const batch = wanted;
+    wanted = new Map();
+    flushing = false;
+    const ids = [...batch.keys()];
+    for (let i = 0; i < ids.length; i += THUMBNAIL_BATCH) {
+      const slice = ids.slice(i, i + THUMBNAIL_BATCH);
+      try {
+        const client = await connected();
+        const { id, accessHash } = await storageChannel();
+        const input = new Api.InputChannel({ channelId: id, accessHash: accessHash ?? helpers.returnBigInt(0) });
+        const result = await call(
+          () => client.invoke(new Api.channels.GetMessages({ channel: input, id: slice.map((m) => new Api.InputMessageID({ id: m })) })),
+          { repeatable: true }
+        );
+        const found = new Map<number, Api.Message>();
+        if ("messages" in result) {
+          for (const message of result.messages) if (message instanceof Api.Message) found.set(message.id, message);
+        }
+        for (const messageId of slice) batch.get(messageId)!.forEach((w) => w.resolve(found.get(messageId)));
+      } catch (error) {
+        for (const messageId of slice) batch.get(messageId)!.forEach((w) => w.reject(error));
+      }
+    }
+  }
+
+  const thumbnailSlots = new ChunkSlots(THUMBNAIL_DOWNLOADS);
+
   const files: FileStore = {
     maxPartBytes: MAX_PART_BYTES,
 
@@ -269,7 +320,7 @@ export function createTeleprotoStorage(
       };
     },
 
-    async uploadPart({ name, type, source, resumeKey, onProgress, signal }: PartUpload) {
+    async uploadPart({ name, type, source, resumeKey, thumbnail, onProgress, signal }: PartUpload) {
       if (source.size <= 0 || source.size > MAX_PART_BYTES) {
         throw new AuthError("unknown", undefined, `part of ${source.size} bytes`);
       }
@@ -352,7 +403,26 @@ export function createTeleprotoStorage(
         signal?.throwIfAborted();
       };
 
-      const post = async () => {
+      /** Sends the preview as a file of its own; posting attaches it. Skipped if it fails. */
+      const sendThumbnail = async (): Promise<Api.InputFile | undefined> => {
+        if (!thumbnail?.length || thumbnail.length > MAX_THUMBNAIL_BYTES) return undefined;
+        const fileId = helpers.generateRandomLong(true);
+        const bytes = helpers.asBuffer(thumbnail);
+        try {
+          const ok = await client._files.run(
+            "upload",
+            client.session.dcId,
+            () => new Api.upload.SaveFilePart({ fileId, filePart: 0, bytes }),
+            signal
+          );
+          return ok ? new Api.InputFile({ id: fileId, parts: 1, name: "thumb.jpg", md5Checksum: "" }) : undefined;
+        } catch {
+          signal?.throwIfAborted();
+          return undefined;
+        }
+      };
+
+      const post = async (thumb: Api.InputFile | undefined) => {
         const file = big
           ? new Api.InputFileBig({ id: upload.fileId, parts: total, name })
           : new Api.InputFile({ id: upload.fileId, parts: total, name, md5Checksum: "" });
@@ -363,6 +433,7 @@ export function createTeleprotoStorage(
               peer: target,
               media: new Api.InputMediaUploadedDocument({
                 file,
+                thumb,
                 forceFile: true,
                 mimeType: type || "application/octet-stream",
                 attributes: [new Api.DocumentAttributeFilename({ fileName: name })],
@@ -377,18 +448,55 @@ export function createTeleprotoStorage(
       };
 
       await sendChunks();
+      const thumb = await sendThumbnail();
       let messageId: number;
       try {
-        messageId = await post();
+        messageId = await post(thumb);
       } catch (error) {
         // After a long pause Telegram may have dropped saved chunks: send them all again, once.
         if (!/^FILE_PART_\d+_MISSING$/.test((error as Error).message)) throw error;
         upload.saved.clear();
         await sendChunks();
-        messageId = await post();
+        messageId = await post(await sendThumbnail());
       }
       if (resumeKey) resumable.delete(resumeKey);
       return messageId;
+    },
+
+    async thumbnail(messageId, signal) {
+      const message = await documentMessage(messageId);
+      const media = message?.media;
+      if (!(media instanceof Api.MessageMediaDocument) || !(media.document instanceof Api.Document)) return null;
+      const document = media.document;
+      const sizes = document.thumbs ?? [];
+      // The largest real preview; Telegram's are up to 320 px.
+      const best = sizes
+        .filter((size): size is Api.PhotoSize | Api.PhotoSizeProgressive =>
+          size instanceof Api.PhotoSize || size instanceof Api.PhotoSizeProgressive)
+        .sort((a, b) => b.w * b.h - a.w * a.h)[0];
+      if (!best) {
+        // A blurry inline preview is better than none.
+        const stripped = sizes.find((size): size is Api.PhotoStrippedSize => size instanceof Api.PhotoStrippedSize);
+        return stripped ? new Uint8Array(utils.strippedPhotoToJpg(stripped.bytes)) : null;
+      }
+      await thumbnailSlots.acquire(signal);
+      try {
+        const client = await connected();
+        const bytes = await client.downloadFile(
+          new Api.InputDocumentFileLocation({
+            id: document.id,
+            accessHash: document.accessHash,
+            fileReference: document.fileReference,
+            thumbSize: best.type,
+          }),
+          { dcId: document.dcId, signal }
+        );
+        return bytes && typeof bytes !== "string" ? new Uint8Array(bytes) : null;
+      } catch (error) {
+        throw signal?.aborted ? signal.reason : toAuthError(error);
+      } finally {
+        thumbnailSlots.release();
+      }
     },
 
     async *downloadPart(messageId, signal) {

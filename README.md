@@ -102,6 +102,13 @@ account sees the same drive.
   (`src/adapters/browser/fileSaver.ts`). Downloads show in the transfers
   panel with speed and time left. They can be cancelled, and a failed one
   restarts from the beginning when retried.
+- **Previews:** when an image or video is uploaded, the browser draws a JPEG
+  of at most 320 px (a frame a second in, for video) and sends it as the
+  document's thumbnail (`src/adapters/browser/thumbnail.ts`). Files the
+  browser can't decode, such as HEIC in most browsers, get none. Previews load
+  as files scroll into view: messages are looked up 100 at a time and
+  previews downloaded 4 at a time, then kept for the session. Images uploaded
+  earlier show a preview only if Telegram made one itself.
 - Demo mode keeps uploads in memory until the page reloads.
 
 ## Layout

@@ -1,4 +1,4 @@
-import type { DriveItem, FolderSummary, ListingRequest } from "./types";
+import type { DriveItem, FileKind, FolderSummary, ListingRequest } from "./types";
 
 export const ROOT = "/";
 export const RECENT_LIMIT = 50;
@@ -73,6 +73,49 @@ export function listFiles(
 /** Everything stored, including trash, which still occupies the channel. */
 export function totalBytes(items: readonly DriveItem[]): number {
   return items.reduce((sum, item) => sum + item.size, 0);
+}
+
+/** In the order they're shown, which never changes, so each keeps its colour. */
+export const FILE_KINDS: readonly FileKind[] = ["videos", "images", "documents", "audio", "archives", "other"];
+
+const KIND_EXTENSIONS: Record<Exclude<FileKind, "other">, string[]> = {
+  videos: ["mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv", "flv", "3gp", "mpg", "mpeg", "ts"],
+  images: ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "svg", "tif", "tiff", "avif", "raw", "cr2", "nef", "dng", "psd"],
+  documents: ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "odt", "ods", "odp", "csv", "epub", "pages", "numbers", "key"],
+  audio: ["mp3", "m4a", "wav", "flac", "aac", "ogg", "opus", "wma", "aiff"],
+  archives: ["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "iso", "dmg"],
+};
+
+/** The underlying file of "movie.mkv.003" is "movie.mkv". */
+const SPLIT_SUFFIX = /\.\d{3}$/;
+
+/** What sort of file this is, from its MIME type or else its extension. */
+export function fileKind(item: Pick<DriveItem, "name" | "type">): FileKind {
+  const type = item.type ?? "";
+  if (type.startsWith("video/")) return "videos";
+  if (type.startsWith("image/")) return "images";
+  if (type.startsWith("audio/")) return "audio";
+  const name = item.name.replace(SPLIT_SUFFIX, "");
+  const dot = name.lastIndexOf(".");
+  const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  for (const kind of FILE_KINDS) {
+    if (kind !== "other" && KIND_EXTENSIONS[kind].includes(extension)) return kind;
+  }
+  if (type.startsWith("text/") || type === "application/pdf") return "documents";
+  return "other";
+}
+
+/** Images and videos can have a preview picture. */
+export function hasPreview(item: Pick<DriveItem, "name" | "type">): boolean {
+  const kind = fileKind(item);
+  return kind === "images" || kind === "videos";
+}
+
+/** Bytes stored per kind of file, trash included, in FILE_KINDS order; kinds with none left out. */
+export function storageByKind(items: readonly DriveItem[]): { kind: FileKind; bytes: number }[] {
+  const totals = new Map<FileKind, number>();
+  for (const item of items) totals.set(fileKind(item), (totals.get(fileKind(item)) ?? 0) + item.size);
+  return FILE_KINDS.filter((kind) => (totals.get(kind) ?? 0) > 0).map((kind) => ({ kind, bytes: totals.get(kind)! }));
 }
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];

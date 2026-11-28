@@ -3,6 +3,8 @@ import type { DriveItem } from "../types";
 import {
   childFolders,
   extensionBadge,
+  fileKind,
+  storageByKind,
   formatModified,
   formatSize,
   listFiles,
@@ -129,5 +131,27 @@ describe("formatSpeed and formatTimeLeft", () => {
     expect(formatTimeLeft(3_900_000, 1000)).toBe("1 h 5 min left");
     expect(formatTimeLeft(7_200_000, 1000)).toBe("2 h left");
     expect(formatTimeLeft(100, 0)).toBeNull();
+  });
+});
+
+describe("storage by kind", () => {
+  const file = (name: string, size: number, type = "") => ({ id: name, name, size, type, folderPath: "/", modifiedAt: 0 });
+
+  it("sorts files by MIME type, then extension, ignoring split-part suffixes", () => {
+    expect(fileKind({ name: "clip", type: "video/mp4" })).toBe("videos");
+    expect(fileKind({ name: "Photo.JPG", type: "" })).toBe("images");
+    expect(fileKind({ name: "movie.mkv.003", type: "" })).toBe("videos");
+    expect(fileKind({ name: "notes", type: "text/plain" })).toBe("documents");
+    expect(fileKind({ name: "backup.7z", type: "" })).toBe("archives");
+    expect(fileKind({ name: "thing.xyz", type: "" })).toBe("other");
+  });
+
+  it("totals each kind in a fixed order, leaving out empty ones", () => {
+    expect(storageByKind([file("a.zip", 5), file("b.mp4", 10), file("c.zip", 1), file("d.mp3", 2)])).toEqual([
+      { kind: "videos", bytes: 10 },
+      { kind: "audio", bytes: 2 },
+      { kind: "archives", bytes: 6 },
+    ]);
+    expect(storageByKind([])).toEqual([]);
   });
 });

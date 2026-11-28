@@ -19,6 +19,7 @@ interface StoredMessage {
   bytes?: number;
   /** The file's contents, kept so it can be downloaded again. */
   data?: Uint8Array[];
+  thumbnail?: Uint8Array;
 }
 
 const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -52,7 +53,7 @@ export function createMemoryStorage({
     },
     files: {
       maxPartBytes,
-      async uploadPart({ name, source, resumeKey, onProgress, signal }) {
+      async uploadPart({ name, source, resumeKey, thumbnail, onProgress, signal }) {
         const step = 256 * 1024;
         const earlier = resumeKey ? resumable.get(resumeKey) : undefined;
         const progress = earlier?.size === source.size ? earlier : { size: source.size, sent: 0, data: [] };
@@ -72,7 +73,10 @@ export function createMemoryStorage({
         }
         signal?.throwIfAborted();
         if (resumeKey) resumable.delete(resumeKey);
-        return add({ name, bytes: source.size, data: progress.data });
+        return add({ name, bytes: source.size, data: progress.data, thumbnail });
+      },
+      async thumbnail(messageId) {
+        return messages.get(messageId)?.thumbnail ?? null;
       },
       async *downloadPart(messageId, signal) {
         const data = messages.get(messageId)?.data;

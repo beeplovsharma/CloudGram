@@ -12,6 +12,8 @@ const CONTENT_SECURITY_POLICY = [
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
+  // Video previews are drawn from the picked file, through a blob URL.
+  "media-src 'self' blob:",
   "font-src 'self'",
   "connect-src 'self' wss://*.web.telegram.org",
   "object-src 'none'",

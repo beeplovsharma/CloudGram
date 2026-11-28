@@ -11,6 +11,8 @@ export interface LocalFile extends ByteSource {
   name: string;
   /** MIME type, or "" when unknown. */
   type: string;
+  /** A small JPEG preview, for images and videos the platform can read. */
+  thumbnail?: () => Promise<Uint8Array | null>;
 }
 
 export interface PartUpload {
@@ -23,6 +25,8 @@ export interface PartUpload {
    * the same source, sends only what earlier attempts did not.
    */
   resumeKey?: string;
+  /** A JPEG of at most 320 px a side, shown as the document's preview. */
+  thumbnail?: Uint8Array;
   /** Called with the bytes of this part sent so far. */
   onProgress?: (sentBytes: number) => void;
   signal?: AbortSignal;
@@ -59,6 +63,8 @@ export interface FileStore {
    * with the signal's reason when it is aborted.
    */
   downloadPart(messageId: number, signal?: AbortSignal): AsyncIterable<Uint8Array>;
+  /** The preview stored with a part, as JPEG bytes, or null when it has none. */
+  thumbnail?(messageId: number, signal?: AbortSignal): Promise<Uint8Array | null>;
   /** Removes messages, such as the parts of an upload that was cancelled. */
   deleteMessages(messageIds: number[]): Promise<void>;
 }

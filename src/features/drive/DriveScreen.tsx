@@ -63,6 +63,8 @@ export interface DriveScreenProps {
   onDownload?: (id: string) => void;
   /** Why a file can't be downloaded, or null when it can. */
   downloadBlocked?: (item: DriveItem) => string | null;
+  /** A file's preview as JPEG bytes, or null when it has none. */
+  thumbnail?: (item: DriveItem) => Promise<Uint8Array | null>;
   transfer?: TransferStats | null;
   uploadSpeed?: { choice: SpeedChoice; active: TransferSpeed };
   onUploadSpeedChange?: (choice: SpeedChoice) => void;
@@ -110,7 +112,7 @@ const VIEWS = [
 export function DriveScreen(props: DriveScreenProps) {
   const { items, folderPaths, pinned, storage, newMenu: menu = {} } = props;
   const { onUpload, uploads = [], uploadActions, loadState } = props;
-  const { downloads = [], onDownload, downloadBlocked } = props;
+  const { downloads = [], onDownload, downloadBlocked, thumbnail } = props;
   const { fileActions, onRefresh } = props;
   const { transfer = null, uploadSpeed = { choice: "auto", active: "standard" }, onUploadSpeedChange } = props;
   const { theme, onThemeChange, view, onViewChange, onLogout } = props;
@@ -558,6 +560,7 @@ export function DriveScreen(props: DriveScreenProps) {
             ) : files.length > 0 ? (
               <FilesView
                 files={files}
+                thumbnail={thumbnail}
                 now={new Date()}
                 itemProps={(file) =>
                   fileActions && !file.trashed

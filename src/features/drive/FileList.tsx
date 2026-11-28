@@ -1,6 +1,6 @@
-import type { HTMLAttributes, ReactElement } from "react";
+import { useEffect, useRef, useState, type HTMLAttributes, type ReactElement } from "react";
 import type { DriveItem } from "@/core/drive/types";
-import { extensionBadge, formatModified, formatSize } from "@/core/drive/view";
+import { extensionBadge, formatModified, formatSize, hasPreview } from "@/core/drive/view";
 
 interface FileListProps {
   files: DriveItem[];
@@ -9,6 +9,63 @@ interface FileListProps {
   wrap?: (file: DriveItem, node: ReactElement) => ReactElement;
   /** Extra attributes for each file, such as drag handlers. */
   itemProps?: (file: DriveItem) => HTMLAttributes<HTMLElement>;
+  /** A file's preview as JPEG bytes, or null when it has none. */
+  thumbnail?: (file: DriveItem) => Promise<Uint8Array | null>;
+}
+
+/** One object URL per preview, kept for the session: the bytes never change. */
+const previewUrls = new WeakMap<Uint8Array, string>();
+
+function previewUrl(bytes: Uint8Array): string {
+  let url = previewUrls.get(bytes);
+  if (!url) {
+    url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }));
+    previewUrls.set(bytes, url);
+  }
+  return url;
+}
+
+/** The preview's URL once the element has scrolled near view and it has loaded. */
+function usePreview(file: DriveItem, load: FileListProps["thumbnail"]) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [url, setUrl] = useState<string | null>(null);
+  const wanted = Boolean(load && file.parts?.length && hasPreview(file));
+  const key = file.parts?.[0]?.messageId;
+  useEffect(() => {
+    setUrl(null);
+    const element = ref.current;
+    if (!wanted || !load || !element) return;
+    let live = true;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        void load(file).then((bytes) => live && bytes && setUrl(previewUrl(bytes)));
+      },
+      { rootMargin: "200px" }
+    );
+    observer.observe(element);
+    return () => {
+      live = false;
+      observer.disconnect();
+    };
+    // Keyed by the stored part: a rename or move keeps the same preview.
+  }, [wanted, load, key]);
+  return { ref, url };
+}
+
+/** The file's preview, or its type badge until one loads (or when it has none). */
+function Preview({ file, load, className }: { file: DriveItem; load: FileListProps["thumbnail"]; className: string }) {
+  const { ref, url } = usePreview(file, load);
+  return (
+    <span ref={ref} className={`relative grid shrink-0 place-items-center overflow-hidden ${className}`}>
+      {url ? (
+        <img src={url} alt="" draggable={false} className="cg-appear absolute inset-0 size-full object-cover" />
+      ) : (
+        <Badge name={file.name} />
+      )}
+    </span>
+  );
 }
 
 const none = () => ({});
@@ -27,7 +84,7 @@ function Badge({ name }: { name: string }) {
   );
 }
 
-export function FileTable({ files, now, wrap = asIs, itemProps = none }: FileListProps) {
+export function FileTable({ files, now, wrap = asIs, itemProps = none, thumbnail }: FileListProps) {
   return (
     <div role="table" aria-label="Files" className="cg-panel rounded-[32px] pb-2">
       <div
@@ -47,7 +104,7 @@ export function FileTable({ files, now, wrap = asIs, itemProps = none }: FileLis
           className={`cg-row cg-glass-hover ${COLUMNS} mx-2 h-14 rounded-2xl pr-[17px] pl-[10px]`}
         >
           <span role="cell" className="flex min-w-0 items-center gap-3 pr-3">
-            <Badge name={file.name} />
+            <Preview file={file} load={thumbnail} className="h-9 w-11 rounded-xl" />
             <span className="truncate text-sm font-semibold" title={file.name}>{file.name}</span>
           </span>
           <span role="cell" className={`${META} hidden md:block`}>{file.owner ?? "You"}</span>
@@ -61,7 +118,7 @@ export function FileTable({ files, now, wrap = asIs, itemProps = none }: FileLis
   );
 }
 
-export function FileGrid({ files, now, wrap = asIs, itemProps = none }: FileListProps) {
+export function FileGrid({ files, now, wrap = asIs, itemProps = none, thumbnail }: FileListProps) {
   return (
     <ul
       aria-label="Files"
@@ -69,9 +126,7 @@ export function FileGrid({ files, now, wrap = asIs, itemProps = none }: FileList
     >
       {files.map((file) => wrap(file,
         <li key={file.id} {...itemProps(file)} className="cg-panel cg-tile cg-glass-hover min-w-0 rounded-[26px] p-3">
-          <div className="grid h-24 place-items-center rounded-[18px] bg-(--cg-field)">
-            <Badge name={file.name} />
-          </div>
+          <Preview file={file} load={thumbnail} className="h-24 w-full rounded-[18px] bg-(--cg-field)" />
           <p className="mt-2.5 truncate px-1.5 text-sm font-semibold" title={file.name}>
             {file.name}
           </p>

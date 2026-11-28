@@ -46,10 +46,14 @@ export interface PinnedFolder {
   badge?: number;
 }
 
+export type FileKind = "videos" | "images" | "documents" | "audio" | "archives" | "other";
+
 export interface StorageUsage {
   usedBytes: number;
   /** Leave out when there is no quota. */
   limitBytes?: number;
+  /** How the used bytes split by kind of file. */
+  byKind?: { kind: FileKind; bytes: number }[];
 }
 
 export type Theme = "dark" | "light";

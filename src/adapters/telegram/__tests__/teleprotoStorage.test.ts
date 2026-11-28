@@ -391,6 +391,60 @@ describe("downloading a part", () => {
   });
 });
 
+describe("previews", () => {
+  it("uploads the preview as its own file and attaches it to the document", async () => {
+    const { storage, requests } = setup(respond);
+    await storage.files.uploadPart({ name: "cat.jpg", type: "image/jpeg", source: source(100 * KB), thumbnail: new Uint8Array([1, 2, 3]) });
+    const send = requests.find((r) => r instanceof Api.messages.SendMedia) as any;
+    expect(send.media.thumb).toBeInstanceOf(Api.InputFile);
+    const thumbPart = requests.find((r) => r instanceof Api.upload.SaveFilePart && String(r.fileId) === String(send.media.thumb.id));
+    expect([...thumbPart.bytes]).toEqual([1, 2, 3]);
+  });
+
+  it("looks up messages in one request and downloads the largest preview", async () => {
+    const document = (id: number) =>
+      new Api.Document({
+        id: helpers.returnBigInt(id),
+        accessHash: helpers.returnBigInt(5),
+        fileReference: Buffer.from([7]),
+        date: 0,
+        mimeType: "image/jpeg",
+        size: helpers.returnBigInt(10),
+        dcId: 4,
+        attributes: [],
+        thumbs: [new Api.PhotoSize({ type: "s", w: 90, h: 90, size: 1 }), new Api.PhotoSize({ type: "m", w: 320, h: 240, size: 2 })],
+      });
+    const message = (id: number) =>
+      new Api.Message({
+        id,
+        peerId: new Api.PeerChannel({ channelId: helpers.returnBigInt(777) }),
+        date: 0,
+        message: "",
+        media: new Api.MessageMediaDocument({ document: document(id) }),
+      });
+    const { storage, client, requests } = setup((request) =>
+      request instanceof Api.channels.GetMessages
+        ? new Api.messages.ChannelMessages({ pts: 0, count: 2, messages: request.id.map((i: any) => message(i.id)), topics: [], chats: [], users: [] })
+        : true
+    );
+    const downloadFile = vi.fn(async () => Buffer.from([4, 2]));
+    Object.assign(client, { downloadFile });
+
+    const [a, b] = await Promise.all([storage.files.thumbnail!(10), storage.files.thumbnail!(11)]);
+    expect([...a!]).toEqual([4, 2]);
+    expect([...b!]).toEqual([4, 2]);
+    expect(requests.filter((r) => r instanceof Api.channels.GetMessages)).toHaveLength(1);
+    const [location, params] = downloadFile.mock.calls[0] as unknown as [Api.InputDocumentFileLocation, { dcId: number }];
+    expect(location.thumbSize).toBe("m");
+    expect(params.dcId).toBe(4);
+  });
+
+  it("has none for a message without a document", async () => {
+    const { storage } = setup(() => new Api.messages.ChannelMessages({ pts: 0, count: 0, messages: [], topics: [], chats: [], users: [] }));
+    expect(await storage.files.thumbnail!(3)).toBeNull();
+  });
+});
+
 describe("deleting", () => {
   it("deletes in batches of 100", async () => {
     const { storage, requests } = setup(() => new Api.messages.AffectedMessages({ pts: 0, ptsCount: 0 }));

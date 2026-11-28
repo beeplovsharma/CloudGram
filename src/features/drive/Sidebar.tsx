@@ -4,7 +4,7 @@ import * as m from "motion/react-m";
 import { GLIDE } from "../motion";
 import { SlidingPill } from "../SlidingPill";
 import { useGlide } from "../useGlide";
-import type { PinnedFolder, Section, StorageUsage } from "@/core/drive/types";
+import type { FileKind, PinnedFolder, Section, StorageUsage } from "@/core/drive/types";
 import { formatSize } from "@/core/drive/view";
 import { SECTIONS } from "./sections";
 
@@ -153,29 +153,77 @@ export function Sidebar(props: SidebarProps) {
         )}
       </div>
 
+      <div className={`overflow-hidden px-2 pt-3 pb-1 whitespace-nowrap ${fade}`} aria-hidden={collapsed}>
+        <div className="flex items-center gap-2.5 text-sm font-semibold">
+          <Cloud className="size-[18px] shrink-0 text-(--cg-accent-text)" strokeWidth={1.8} />
+          <span>Storage</span>
+        </div>
+        <StorageBar storage={storage} />
+        <p className="mt-2.5 text-xs text-(--cg-muted)">
+          <span className="font-semibold text-(--cg-text)">{used}</span> of{" "}
+          {storage.limitBytes ? formatSize(storage.limitBytes) : "Unlimited"} used
+        </p>
+        <StorageLegend storage={storage} />
+      </div>
+
       {onLogout && (
         <button type="button" onClick={onLogout} title={tip("Log out")} className={`${ITEM} mt-2 gap-3.5 px-3.5 hover:bg-(--cg-hover)`}>
           <LogOut className="size-[17px] shrink-0" strokeWidth={1.8} />
           <span className={fade}>Log out</span>
         </button>
       )}
-
-      <div className={`overflow-hidden px-2 pt-3 text-xs whitespace-nowrap text-(--cg-muted) ${fade}`} aria-hidden={collapsed}>
-        <div className="flex justify-between gap-2">
-          <span>Storage</span>
-          <span>
-            {storage.limitBytes ? `${used} / ${formatSize(storage.limitBytes)}` : `${used} used`}
-          </span>
-        </div>
-        {storage.limitBytes ? (
-          <progress
-            aria-label="Storage used"
-            value={storage.usedBytes}
-            max={storage.limitBytes}
-            className="mt-2 block h-1 w-full appearance-none overflow-hidden rounded-full [&::-moz-progress-bar]:bg-(--cg-accent) [&::-webkit-progress-bar]:bg-(--cg-field) [&::-webkit-progress-value]:bg-(--cg-accent)"
-          />
-        ) : null}
-      </div>
     </m.aside>
+  );
+}
+
+const KIND_LABEL: Record<FileKind, string> = {
+  videos: "Videos",
+  images: "Images",
+  documents: "Documents",
+  audio: "Audio",
+  archives: "Archives",
+  other: "Other",
+};
+
+const kindColor = (kind: FileKind) => `var(--cg-kind-${kind})`;
+
+/**
+ * A thin bar split by kind of file. With a quota the parts fill their share of
+ * it; without one they share the whole bar.
+ */
+function StorageBar({ storage }: { storage: StorageUsage }) {
+  const parts = storage.byKind ?? [];
+  const limit = storage.limitBytes;
+  const percent = (bytes: number) => (storage.usedBytes > 0 ? Math.round((bytes / storage.usedBytes) * 100) : 0);
+  const label = parts.map((p) => `${KIND_LABEL[p.kind]} ${formatSize(p.bytes)}`).join(", ") || "nothing stored yet";
+  return (
+    <div role="img" aria-label={`Storage used: ${label}`} className="mt-3 flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-(--cg-field)">
+      {parts.map(({ kind, bytes }) => (
+        <div
+          key={kind}
+          title={`${KIND_LABEL[kind]} · ${formatSize(bytes)} · ${percent(bytes)}%`}
+          className="h-full min-w-1 rounded-full"
+          // The 2px gaps come out of the bar, so without a quota the parts grow into what's left.
+          style={{ background: kindColor(kind), ...(limit ? { width: `${(bytes / limit) * 100}%` } : { flex: `${bytes} 1 0` }) }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Each kind of file in the bar's order; its size shows on hover. */
+function StorageLegend({ storage }: { storage: StorageUsage }) {
+  const parts = storage.byKind ?? [];
+  if (parts.length === 0) return null;
+  return (
+    <ul className="mt-2 flex flex-wrap gap-x-2.5 gap-y-1 text-[11px] leading-4 text-(--cg-muted)">
+      {parts.map(({ kind, bytes }) => (
+        <li key={kind} title={formatSize(bytes)} className="flex items-center gap-1">
+          <span aria-hidden className="size-1.5 rounded-full" style={{ background: kindColor(kind) }} />
+          {KIND_LABEL[kind]}
+          <span className="sr-only">{formatSize(bytes)}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
