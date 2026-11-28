@@ -1,0 +1,84 @@
+import { FolderPlus, Menu, Moon, Plus, Search, Sun, Upload } from "lucide-react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+
+/** An action left undefined is shown disabled. */
+export interface NewMenuActions {
+  onUpload?: () => void;
+  onNewFolder?: () => void;
+  note?: string;
+}
+
+interface TopBarProps {
+  query: string;
+  onQuery: (query: string) => void;
+  dark: boolean;
+  onToggleTheme: () => void;
+  onOpenMenu: () => void;
+  newMenu: NewMenuActions;
+}
+
+const MENU_ITEM =
+  "flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 data-[highlighted]:bg-(--cg-hover)";
+
+const ROUND =
+  "grid size-11 shrink-0 place-items-center rounded-full border border-(--cg-line) bg-(--cg-field)";
+
+export function TopBar({ query, onQuery, dark, onToggleTheme, onOpenMenu, newMenu }: TopBarProps) {
+  const ThemeIcon = dark ? Sun : Moon;
+  return (
+    <header className="cg-panel flex h-[60px] shrink-0 items-center gap-2 rounded-full pr-[7px] pl-[9px]">
+      <button type="button" aria-label="Open menu" onClick={onOpenMenu} className={`${ROUND} lg:hidden`}>
+        <Menu className="size-[18px]" />
+      </button>
+
+      <label className="flex h-11 w-full max-w-[520px] min-w-0 items-center gap-3 rounded-full border border-(--cg-line) bg-(--cg-field) px-[17px] focus-within:border-(--cg-accent)">
+        <Search className="size-[17px] shrink-0 text-(--cg-muted)" />
+        <input
+          type="search"
+          aria-label="Search files"
+          placeholder="Search"
+          value={query}
+          onChange={(event) => onQuery(event.target.value)}
+          className="w-full min-w-0 bg-transparent text-sm outline-none! placeholder:text-(--cg-faint)"
+        />
+      </label>
+
+      <button
+        type="button"
+        aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
+        onClick={onToggleTheme}
+        className={`${ROUND} ml-auto`}
+      >
+        <ThemeIcon className="size-[18px]" />
+      </button>
+
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>
+          <button
+            type="button"
+            className="cg-glow flex h-11 shrink-0 items-center gap-2 rounded-full bg-(--cg-accent) px-[21px] text-sm font-semibold text-(--cg-on-accent) hover:brightness-105"
+          >
+            <Plus className="size-4" strokeWidth={2.2} />
+            New
+          </button>
+        </DropdownMenu.Trigger>
+        {/* No portal: the menu stays inside .cg so it inherits the theme colours. */}
+        <DropdownMenu.Content align="end" sideOffset={10} className="cg-panel cg-menu z-50 w-56 rounded-2xl p-1.5">
+          <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onUpload} onSelect={newMenu.onUpload}>
+            <Upload className="size-4" />
+            Upload files
+          </DropdownMenu.Item>
+          <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onNewFolder} onSelect={newMenu.onNewFolder}>
+            <FolderPlus className="size-4" />
+            New folder
+          </DropdownMenu.Item>
+          {newMenu.note && (
+            <DropdownMenu.Label className="px-3 py-2 text-xs text-(--cg-muted)">
+              {newMenu.note}
+            </DropdownMenu.Label>
+          )}
+        </DropdownMenu.Content>
+      </DropdownMenu.Root>
+    </header>
+  );
+}

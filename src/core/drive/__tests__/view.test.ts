@@ -1,0 +1,120 @@
+import { describe, expect, it } from "vitest";
+import type { DriveItem } from "../types";
+import {
+  childFolders,
+  extensionBadge,
+  formatModified,
+  formatSize,
+  listFiles,
+  RECENT_LIMIT,
+  totalBytes,
+} from "../view";
+
+const item = (id: string, over: Partial<DriveItem> = {}): DriveItem => ({
+  id,
+  name: `${id}.txt`,
+  size: 10,
+  folderPath: "/",
+  modifiedAt: 0,
+  ...over,
+});
+
+const ids = (items: DriveItem[]) => items.map((i) => i.id);
+
+describe("childFolders", () => {
+  const items = [
+    item("a", { folderPath: "/Logos" }),
+    item("b", { folderPath: "/Logos/Old" }),
+    item("c", { folderPath: "/Research" }),
+    item("d", { folderPath: "/Research", trashed: true }),
+    item("e"),
+  ];
+
+  it("counts files in the whole subtree and ignores trash", () => {
+    expect(childFolders(items, [], "/")).toEqual([
+      { path: "/Logos", name: "Logos", fileCount: 2 },
+      { path: "/Research", name: "Research", fileCount: 1 },
+    ]);
+  });
+
+  it("keeps empty known folders, in the order given", () => {
+    const folders = childFolders(items, ["/Empty", "/Research"], "/");
+    expect(folders.map((f) => [f.name, f.fileCount])).toEqual([
+      ["Empty", 0],
+      ["Research", 1],
+      ["Logos", 2],
+    ]);
+  });
+
+  it("lists only direct children of a folder", () => {
+    expect(childFolders(items, ["/LogosArchive"], "/Logos")).toEqual([
+      { path: "/Logos/Old", name: "Old", fileCount: 1 },
+    ]);
+  });
+});
+
+describe("listFiles", () => {
+  const items = [
+    item("old", { modifiedAt: 1 }),
+    item("new", { modifiedAt: 3, starred: true }),
+    item("nested", { modifiedAt: 2, folderPath: "/Docs", name: "Report.pdf" }),
+    item("gone", { modifiedAt: 4, trashed: true, starred: true, name: "report-draft.pdf" }),
+  ];
+  const list = (over: Partial<Parameters<typeof listFiles>[1]>) =>
+    ids(listFiles(items, { section: "my-files", folder: "/", query: "", ...over }));
+
+  it("shows the current folder, newest first", () => {
+    expect(list({})).toEqual(["new", "old"]);
+    expect(list({ folder: "/Docs" })).toEqual(["nested"]);
+  });
+
+  it("keeps trashed files out of every section but the trash", () => {
+    expect(list({ section: "recent" })).toEqual(["new", "nested", "old"]);
+    expect(list({ section: "starred" })).toEqual(["new"]);
+    expect(list({ section: "trash" })).toEqual(["gone"]);
+    expect(list({ section: "shared" })).toEqual([]);
+  });
+
+  it("searches the whole drive, or only the trash inside the trash", () => {
+    expect(list({ query: " REPORT " })).toEqual(["nested"]);
+    expect(list({ query: "report", section: "trash" })).toEqual(["gone"]);
+  });
+
+  it("limits the recent section", () => {
+    const many = Array.from({ length: RECENT_LIMIT + 5 }, (_, i) => item(`f${i}`));
+    expect(listFiles(many, { section: "recent", folder: "/", query: "" })).toHaveLength(RECENT_LIMIT);
+  });
+});
+
+describe("formatting", () => {
+  it("formats sizes", () => {
+    expect(formatSize(0)).toBe("0 B");
+    expect(formatSize(312 * 1024)).toBe("312 KB");
+    expect(formatSize(4.2 * 1024 ** 2)).toBe("4.2 MB");
+    expect(formatSize(18 * 1024 ** 2)).toBe("18 MB");
+    expect(formatSize(1024 ** 2 - 1)).toBe("1.0 MB");
+  });
+
+  it("formats modification times relative to today", () => {
+    const now = new Date(2026, 10, 28, 12, 0);
+    const at = (y: number, m: number, d: number) =>
+      formatModified(new Date(y, m, d, 9, 5).getTime(), now);
+    expect(at(2026, 10, 28)).toBe("Today, 09:05");
+    expect(at(2026, 10, 27)).toBe("Yesterday");
+    expect(at(2026, 10, 23)).toBe("Mon");
+    expect(at(2026, 10, 20)).toBe("Nov 20");
+    expect(at(2025, 10, 20)).toBe("Nov 20, 2025");
+  });
+
+  it("labels file types", () => {
+    expect(extensionBadge("a.pdf")).toBe("PDF");
+    expect(extensionBadge("a.XLSX")).toBe("XLS");
+    expect(extensionBadge("a.markdown")).toBe("MARK");
+    expect(extensionBadge("Makefile")).toBe("FILE");
+    expect(extensionBadge(".env")).toBe("FILE");
+  });
+
+  it("adds up everything stored", () => {
+    expect(totalBytes([item("a"), item("b", { trashed: true })])).toBe(20);
+  });
+});

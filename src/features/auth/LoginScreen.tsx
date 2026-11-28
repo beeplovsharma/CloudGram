@@ -1,0 +1,351 @@
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Cloud, Loader2 } from "lucide-react";
+import "../drive/theme.css";
+import type { AuthState } from "@/core/auth/controller";
+import type { SentCode } from "@/core/ports/telegramAuth";
+
+export interface LoginActions {
+  submitCredentials: (apiId: string, apiHash: string) => void;
+  changeCredentials: () => void;
+  submitPhone: (phone: string) => void;
+  submitCode: (code: string) => void;
+  submitPassword: (password: string) => void;
+  startQr: () => void;
+  backToPhone: () => void;
+  allowChannel: () => void;
+  logout: () => void;
+  retry: () => void;
+}
+
+interface LoginScreenProps {
+  state: AuthState;
+  actions: LoginActions;
+  notice?: string;
+}
+
+const PRIMARY =
+  "cg-glow flex h-12 w-full items-center justify-center gap-2 rounded-full bg-(--cg-accent) text-sm font-semibold text-(--cg-on-accent) hover:brightness-105 disabled:opacity-60";
+const SECONDARY =
+  "h-11 w-full rounded-full text-sm font-medium text-(--cg-accent-text) hover:bg-(--cg-hover) disabled:opacity-60";
+const INPUT =
+  "h-12 w-full rounded-full border border-(--cg-line) bg-(--cg-field) px-5 text-base outline-none! placeholder:text-(--cg-faint) focus:border-(--cg-accent)";
+
+const CODE_SENT: Record<SentCode["delivery"], string> = {
+  app: "We sent it to your Telegram app. Open Telegram on a device where you’re signed in.",
+  email: "We sent it to your login email",
+  sms: "We sent it by SMS.",
+  call: "Telegram is calling you with the code.",
+  other: "Telegram sent you a code.",
+};
+
+function Heading({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="space-y-1.5 text-center">
+      <h1 className="text-[22px] font-bold tracking-tight text-balance">{title}</h1>
+      {children && <p className="text-sm leading-6 text-(--cg-muted)">{children}</p>}
+    </div>
+  );
+}
+
+function SubmitButton({ busy, children }: { busy: boolean; children: ReactNode }) {
+  return (
+    <button type="submit" disabled={busy} className={PRIMARY}>
+      {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
+      {children}
+    </button>
+  );
+}
+
+/** A single field with its submit button. */
+function FieldForm(props: {
+  label: string;
+  submit: string;
+  busy: boolean;
+  onSubmit: (value: string) => void;
+  initial?: string;
+  input: React.InputHTMLAttributes<HTMLInputElement>;
+}) {
+  const [value, setValue] = useState(props.initial ?? "");
+  const send = (event: FormEvent) => {
+    event.preventDefault();
+    props.onSubmit(value);
+  };
+  return (
+    <form onSubmit={send} noValidate className="space-y-3">
+      <input
+        {...props.input}
+        aria-label={props.label}
+        autoFocus
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        className={`${INPUT} ${props.input.className ?? ""}`}
+      />
+      <SubmitButton busy={props.busy}>{props.submit}</SubmitButton>
+    </form>
+  );
+}
+
+function CredentialsForm(props: {
+  busy: boolean;
+  apiId: number | null;
+  onSubmit: LoginActions["submitCredentials"];
+}) {
+  const [apiId, setApiId] = useState(props.apiId ? String(props.apiId) : "");
+  const [apiHash, setApiHash] = useState("");
+  return (
+    <form
+      noValidate
+      className="space-y-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        props.onSubmit(apiId, apiHash);
+      }}
+    >
+      <input
+        aria-label="API ID"
+        placeholder="api_id"
+        inputMode="numeric"
+        autoComplete="off"
+        autoFocus
+        value={apiId}
+        onChange={(event) => setApiId(event.target.value)}
+        className={INPUT}
+      />
+      <input
+        aria-label="API hash"
+        placeholder="api_hash"
+        autoComplete="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        value={apiHash}
+        onChange={(event) => setApiHash(event.target.value)}
+        className={INPUT}
+      />
+      <SubmitButton busy={props.busy}>Continue</SubmitButton>
+    </form>
+  );
+}
+
+function QrImage({ link }: { link: string | null }) {
+  const [image, setImage] = useState<string | null>(null);
+  useEffect(() => {
+    if (!link) return;
+    let current = true;
+    void import("qrcode")
+      .then((qr) => qr.toDataURL(link, { margin: 2, width: 440 }))
+      .then((url) => current && setImage(url));
+    return () => {
+      current = false;
+    };
+  }, [link]);
+
+  return (
+    <div className="mx-auto grid size-[220px] place-items-center overflow-hidden rounded-3xl bg-white">
+      {image ? (
+        <img src={image} alt="QR code to sign in with Telegram" className="size-full" />
+      ) : (
+        <Loader2 className="size-6 animate-spin text-slate-500" aria-label="Loading QR code" />
+      )}
+    </div>
+  );
+}
+
+function Step({ state, actions }: Omit<LoginScreenProps, "notice">) {
+  const { step, busy, phone, sentCode, qrLink } = state;
+
+  switch (step) {
+    case "credentials":
+      return (
+        <>
+          <Heading title="Add your Telegram API ID">
+            You create it once, for free. You’ll need it before signing in.
+          </Heading>
+          <ol className="list-decimal space-y-1.5 pl-5 text-sm leading-6 text-(--cg-muted)">
+            <li>
+              Open{" "}
+              <a
+                href="https://my.telegram.org"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-(--cg-accent-text) underline"
+              >
+                my.telegram.org
+              </a>{" "}
+              and sign in with your Telegram number.
+            </li>
+            <li>
+              Choose “API development tools” and create an app. Any title and short name will do,
+              without the word “Telegram”.
+            </li>
+            <li>Copy the two values here.</li>
+          </ol>
+          <CredentialsForm busy={busy} apiId={state.apiId} onSubmit={actions.submitCredentials} />
+          <p className="text-center text-xs leading-5 text-(--cg-muted)">
+            Stored encrypted in this browser and sent only to Telegram.
+          </p>
+        </>
+      );
+    case "phone":
+      return (
+        <>
+          <Heading title="Sign in to CloudGram">Enter your Telegram phone number.</Heading>
+          <FieldForm
+            label="Phone number"
+            submit="Send code"
+            busy={busy}
+            initial={phone}
+            onSubmit={actions.submitPhone}
+            input={{ type: "tel", autoComplete: "tel", placeholder: "+1 555 123 4567" }}
+          />
+          <button type="button" disabled={busy} onClick={actions.startQr} className={SECONDARY}>
+            Sign in with a QR code
+          </button>
+          <p className="text-center text-xs text-(--cg-muted)">
+            Using API ID {state.apiId}.{" "}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={actions.changeCredentials}
+              className="font-semibold text-(--cg-accent-text) underline"
+            >
+              Change API ID
+            </button>
+          </p>
+        </>
+      );
+    case "code":
+      return (
+        <>
+          <Heading title="Enter the code">
+            {CODE_SENT[sentCode?.delivery ?? "other"]}
+            {sentCode?.delivery === "email" && ` (${sentCode.emailPattern}).`}
+            <span className="mt-1 block font-semibold text-(--cg-text)">{phone}</span>
+          </Heading>
+          <FieldForm
+            label="Login code"
+            submit="Continue"
+            busy={busy}
+            onSubmit={actions.submitCode}
+            input={{
+              inputMode: "numeric",
+              autoComplete: "one-time-code",
+              maxLength: sentCode?.length || undefined,
+              placeholder: "Code",
+              className: "text-center tracking-[0.35em]",
+            }}
+          />
+          <button type="button" disabled={busy} onClick={actions.backToPhone} className={SECONDARY}>
+            Change number
+          </button>
+        </>
+      );
+    case "password":
+      return (
+        <>
+          <Heading title="Two-step verification">
+            This account has a password. Enter it to continue.
+          </Heading>
+          <FieldForm
+            label="Password"
+            submit="Continue"
+            busy={busy}
+            onSubmit={actions.submitPassword}
+            input={{ type: "password", autoComplete: "current-password", placeholder: "Password" }}
+          />
+          <button type="button" disabled={busy} onClick={actions.backToPhone} className={SECONDARY}>
+            Start over
+          </button>
+        </>
+      );
+    case "qr":
+      return (
+        <>
+          <Heading title="Scan with Telegram">
+            On your phone, open Telegram, go to Settings, then Devices, then Link Desktop Device.
+          </Heading>
+          <QrImage link={qrLink} />
+          <button type="button" onClick={actions.backToPhone} className={SECONDARY}>
+            Use phone number instead
+          </button>
+        </>
+      );
+    case "consent":
+      return (
+        <>
+          <Heading title="Allow a storage channel">
+            CloudGram keeps your files in a private channel in your Telegram account, named
+            “CloudGram Storage”.
+          </Heading>
+          <ul className="list-disc space-y-1.5 pl-5 text-sm leading-6 text-(--cg-muted)">
+            <li>It reads your chat list to find that channel, and creates it if it’s missing.</li>
+            <li>Deleting the channel in Telegram deletes the files in it.</li>
+          </ul>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              actions.allowChannel();
+            }}
+          >
+            <SubmitButton busy={busy}>Allow and continue</SubmitButton>
+          </form>
+          <button type="button" disabled={busy} onClick={actions.logout} className={SECONDARY}>
+            Cancel and log out
+          </button>
+        </>
+      );
+    case "offline":
+      return (
+        <>
+          <Heading title="Can’t connect">
+            {state.hasSavedLogin && "Your login is saved on this device."}
+          </Heading>
+          <button type="button" disabled={busy} onClick={actions.retry} className={PRIMARY}>
+            Try again
+          </button>
+          {state.hasSavedLogin && (
+            <button type="button" disabled={busy} onClick={actions.logout} className={SECONDARY}>
+              Log out
+            </button>
+          )}
+        </>
+      );
+    default:
+      return (
+        <p role="status" className="flex items-center justify-center gap-2 py-6 text-sm text-(--cg-muted)">
+          <Loader2 className="size-4 animate-spin" aria-hidden />
+          Connecting to Telegram…
+        </p>
+      );
+  }
+}
+
+export function LoginScreen({ state, actions, notice }: LoginScreenProps) {
+  return (
+    <div className="cg flex h-dvh overflow-y-auto p-4">
+      <main className="m-auto w-full max-w-[400px] space-y-4">
+        <div className="cg-panel space-y-5 rounded-[32px] px-6 py-8 sm:px-8">
+          <span className="cg-glow mx-auto grid size-12 place-items-center rounded-2xl bg-(--cg-accent) text-(--cg-on-accent)">
+            <Cloud className="size-6" strokeWidth={2.2} aria-hidden />
+          </span>
+          {/* Keyed by step so each screen starts with an empty field. */}
+          <div key={state.step} className="space-y-4">
+            <Step state={state} actions={actions} />
+          </div>
+          {state.error && (
+            <p role="alert" className="text-center text-sm leading-6 text-(--cg-danger)">
+              {state.error}
+            </p>
+          )}
+        </div>
+        {notice && (
+          <p className="rounded-2xl bg-(--cg-accent-soft) px-4 py-3 text-center text-xs leading-5 text-(--cg-accent-text)">
+            {notice}
+          </p>
+        )}
+        <p className="text-center text-xs leading-5 text-(--cg-muted)">
+          CloudGram uses the Telegram API. It isn’t affiliated with Telegram.
+        </p>
+      </main>
+    </div>
+  );
+}

@@ -1,0 +1,100 @@
+/* CloudGram look. Dark values are sampled from the design; light is derived. */
+.cg {
+  --cg-text: #121b28;
+  --cg-muted: #5a6678;
+  --cg-faint: #77849a;
+  --cg-accent: #5aaef7;
+  --cg-on-accent: #07121f;
+  --cg-accent-text: #0b5c9f;
+  --cg-accent-soft: rgb(90 174 247 / 0.2);
+  --cg-line: rgb(20 45 75 / 0.1);
+  --cg-line-top: rgb(255 255 255 / 0.95);
+  --cg-panel: rgb(255 255 255 / 0.72);
+  --cg-panel-hover: rgb(255 255 255 / 0.96);
+  --cg-card: rgb(255 255 255 / 0.72);
+  --cg-nav-active: rgb(90 174 247 / 0.2);
+  --cg-danger: #b42318;
+  --cg-sidebar: linear-gradient(180deg, rgb(255 255 255 / 0.92), rgb(255 255 255 / 0.7));
+  --cg-field: rgb(20 45 75 / 0.05);
+  --cg-hover: rgb(20 45 75 / 0.05);
+  --cg-solid: #f7f9fc;
+  --cg-shadow: 0 10px 24px rgb(35 60 95 / 0.08);
+
+  color: var(--cg-text);
+  font-family: "Inter Variable", Inter, system-ui, sans-serif;
+  background:
+    radial-gradient(900px 700px at 10% 0%, rgb(90 174 247 / 0.22), transparent 70%),
+    radial-gradient(1000px 620px at 55% 105%, rgb(90 174 247 / 0.14), transparent 70%),
+    #edf2f8;
+}
+
+.dark .cg {
+  --cg-text: #eef2f7;
+  --cg-muted: #a7afba;
+  --cg-faint: #7d848e;
+  --cg-accent-text: #a8d4ff;
+  --cg-accent-soft: rgb(90 174 247 / 0.17);
+  --cg-line: rgb(255 255 255 / 0.085);
+  --cg-line-top: rgb(255 255 255 / 0.14);
+  --cg-panel: rgb(125 160 215 / 0.095);
+  --cg-panel-hover: rgb(125 160 215 / 0.15);
+  --cg-card: rgb(125 160 215 / 0.075);
+  --cg-nav-active: rgb(90 174 247 / 0.13);
+  --cg-danger: #ff9b93;
+  --cg-sidebar: linear-gradient(180deg, rgb(110 150 215 / 0.05), rgb(125 160 215 / 0.095) 58%);
+  --cg-field: rgb(255 255 255 / 0.046);
+  --cg-hover: rgb(255 255 255 / 0.045);
+  --cg-solid: #141b26;
+  --cg-shadow: 0 18px 40px rgb(0 0 0 / 0.38);
+
+  background:
+    radial-gradient(520px 420px at 18% 8%, rgb(42 56 82 / 0.62), transparent 70%),
+    radial-gradient(900px 580px at 56% 104%, rgb(34 56 70 / 0.48), transparent 70%),
+    radial-gradient(640px 620px at 103% 58%, rgb(44 49 62 / 0.68), transparent 70%),
+    #07090c;
+}
+
+.cg-panel {
+  background: var(--cg-panel);
+  border: 1px solid var(--cg-line);
+  border-top-color: var(--cg-line-top);
+  box-shadow: var(--cg-shadow);
+}
+
+.cg-panel.cg-sidebar {
+  background: var(--cg-sidebar);
+}
+
+/* Drawers and menus float over content, so they need an opaque ground. */
+.cg-panel.cg-drawer,
+.cg-panel.cg-menu {
+  background: var(--cg-solid);
+}
+
+.cg-panel.cg-card {
+  background: var(--cg-card);
+}
+
+button.cg-panel.cg-panel:hover {
+  background: var(--cg-panel-hover);
+}
+
+.cg-glow {
+  box-shadow: 0 8px 26px rgb(90 174 247 / 0.28);
+}
+
+/* Skip layout and paint for off-screen entries, so long folders stay fast. */
+.cg-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+
+.cg-tile {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+
+.cg :focus-visible {
+  outline: 2px solid var(--cg-accent);
+  outline-offset: 2px;
+}

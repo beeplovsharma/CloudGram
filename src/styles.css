@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+html {
+  background: #edf2f8;
+}
+
+html.dark {
+  background: #07090c;
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+}
+
+button:not(:disabled) {
+  cursor: pointer;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgb(125 140 165 / 0.35);
+  border-radius: 999px;
+}
