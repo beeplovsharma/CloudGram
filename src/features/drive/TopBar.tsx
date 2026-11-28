@@ -3,6 +3,8 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
 import { POP } from "../motion";
+import { useGlide } from "../useGlide";
+import { MENU_GLIDE, MENU_OPTIONS } from "./menus";
 
 /** An action left undefined is shown disabled. */
 export interface NewMenuActions {
@@ -22,13 +24,14 @@ interface TopBarProps {
 }
 
 const MENU_ITEM =
-  "flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 cg-glass-hover";
+  "relative flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50";
 
 const ROUND =
   "grid size-11 shrink-0 place-items-center rounded-full border border-(--cg-line) bg-(--cg-field)";
 
 export function TopBar({ query, onQuery, dark, onToggleTheme, onOpenMenu, newMenu }: TopBarProps) {
   const ThemeIcon = dark ? Sun : Moon;
+  const glide = useGlide(MENU_OPTIONS, MENU_GLIDE);
   return (
     <header className="cg-panel flex h-[60px] shrink-0 items-center gap-2 rounded-full pr-[7px] pl-[9px]">
       <button type="button" aria-label="Open menu" onClick={onOpenMenu} className={`${ROUND} lg:hidden`}>
@@ -82,7 +85,8 @@ export function TopBar({ query, onQuery, dark, onToggleTheme, onOpenMenu, newMen
           </button>
         </DropdownMenu.Trigger>
         {/* No portal: the menu stays inside .cg so it inherits the theme colours. */}
-        <DropdownMenu.Content align="end" sideOffset={10} className="cg-panel cg-menu z-50 w-56 rounded-2xl p-1.5">
+        <DropdownMenu.Content ref={glide.ref} align="end" sideOffset={10} className="cg-panel cg-menu relative z-50 w-56 rounded-2xl p-1.5">
+          {glide.pill}
           <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onUpload} onSelect={newMenu.onUpload}>
             <Upload className="size-4" />
             Upload files

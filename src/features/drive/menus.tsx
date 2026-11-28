@@ -8,12 +8,18 @@ import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Folder, Home } from "lucide-react";
 import { folderName, ROOT } from "@/core/drive/view";
+import { useGlide } from "../useGlide";
+
+/** Menu options: the highlight glides between them. */
+export const MENU_OPTIONS = '[role^="menuitem"]';
+/** The look of a menu's gliding highlight. */
+export const MENU_GLIDE = "rounded-xl cg-glass";
 
 export const ThemeRoot = createContext<HTMLElement | null>(null);
 
-const MENU = "cg-panel cg-menu z-50 min-w-52 rounded-2xl p-1.5 text-sm";
+const MENU = "cg-panel cg-menu relative z-50 min-w-52 rounded-2xl p-1.5 text-sm";
 const ITEM =
-  "flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 cg-glass-hover";
+  "relative flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50";
 
 export interface MenuEntry {
   label: string;
@@ -27,11 +33,13 @@ export interface MenuEntry {
 /** Opens `items` on right-click (or long-press) of `children`. A null entry draws a divider. */
 export function RightClickMenu({ items, children }: { items: (MenuEntry | null)[]; children: ReactElement }) {
   const root = useContext(ThemeRoot);
+  const glide = useGlide(MENU_OPTIONS, MENU_GLIDE);
   return (
     <ContextMenu.Root>
       <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
       <ContextMenu.Portal container={root}>
-        <ContextMenu.Content className={MENU} collisionPadding={8}>
+        <ContextMenu.Content ref={glide.ref} className={MENU} collisionPadding={8}>
+          {glide.pill}
           {items.map((item, index) =>
             item ? (
               <ContextMenu.Item key={item.label} className={ITEM} disabled={item.disabled || !item.onSelect} onSelect={item.onSelect}>
@@ -178,6 +186,7 @@ export function FolderPickerDialog(props: { pick: FolderPick | null; folders: st
   const { pick, folders, onClose } = props;
   const [chosen, setChosen] = useState<string>(ROOT);
   const { busy, error, submit } = useSubmit((folder: string) => pick!.onPick(folder), onClose);
+  const glide = useGlide('[role="option"]', MENU_GLIDE);
   useEffect(() => setChosen(pick?.initial ?? ROOT), [pick]);
   const tree = useMemo(() => folderTree(folders), [folders]);
   if (!pick) return null;
@@ -191,7 +200,8 @@ export function FolderPickerDialog(props: { pick: FolderPick | null; folders: st
           void submit(chosen);
         }}
       >
-        <div role="listbox" aria-label="Folders" className="mt-4 max-h-[45dvh] overflow-y-auto rounded-2xl border border-(--cg-line) p-1">
+        <div ref={glide.ref} role="listbox" aria-label="Folders" className="relative mt-4 max-h-[45dvh] overflow-y-auto rounded-2xl border border-(--cg-line) p-1">
+          {glide.pill}
           {tree.map((path) => {
             const depth = path === ROOT ? 0 : path.split("/").length - 1;
             const selected = chosen === path;
@@ -210,7 +220,7 @@ export function FolderPickerDialog(props: { pick: FolderPick | null; folders: st
                   void submit(path);
                 }}
                 style={{ paddingLeft: `${12 + depth * 16}px` }}
-                className={`flex h-9 w-full items-center gap-2 rounded-xl pr-3 text-left text-sm disabled:opacity-40 ${selected ? "bg-(--cg-nav-active) font-semibold text-(--cg-accent-text)" : "cg-glass-hover"}`}
+                className={`relative flex h-9 w-full items-center gap-2 rounded-xl pr-3 text-left text-sm disabled:opacity-40 ${selected ? "bg-(--cg-nav-active) font-semibold text-(--cg-accent-text)" : ""}`}
               >
                 {path === ROOT ? <Home className="size-4 shrink-0" /> : <Folder className="size-4 shrink-0" />}
                 <span className="truncate">{path === ROOT ? "My files" : folderName(path)}</span>

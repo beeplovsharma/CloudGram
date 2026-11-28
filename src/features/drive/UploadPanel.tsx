@@ -3,6 +3,8 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
 import { FOLLOW, GLIDE, POP } from "../motion";
+import { useGlide } from "../useGlide";
+import { MENU_GLIDE, MENU_OPTIONS } from "./menus";
 import { SLOW_CHUNK_MS, type SpeedChoice } from "@/core/drive/autoSpeed";
 import type { UploadTask } from "@/core/drive/controller";
 import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
@@ -35,7 +37,7 @@ const CHOICES: { id: SpeedChoice; label: string; hint: string }[] = [
 ];
 
 const MENU_ITEM =
-  "flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 cg-glass-hover";
+  "relative flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50";
 
 /** "8/16 chunks · 8 connections · 0.9 s each", with a note when Telegram throttles. */
 function transferSummary(transfer: TransferStats): { line: string; throttled: boolean } {
@@ -54,6 +56,7 @@ function SpeedMenu(props: {
 }) {
   const { speed, onSpeedChange, transfer, bulk } = props;
   const summary = transfer && transferSummary(transfer);
+  const glide = useGlide(MENU_OPTIONS, MENU_GLIDE);
   const label = speed.choice === "auto" ? `Auto · ${LEVEL_LABEL[speed.active]}` : LEVEL_LABEL[speed.active];
   return (
     <DropdownMenu.Root>
@@ -69,7 +72,8 @@ function SpeedMenu(props: {
         </button>
       </DropdownMenu.Trigger>
       {/* No portal: the menu stays inside .cg so it inherits the theme colours. */}
-      <DropdownMenu.Content align="end" side="top" sideOffset={6} className="cg-panel cg-menu z-50 w-64 rounded-2xl p-1.5">
+      <DropdownMenu.Content ref={glide.ref} align="end" side="top" sideOffset={6} className="cg-panel cg-menu relative z-50 w-64 rounded-2xl p-1.5">
+        {glide.pill}
         <DropdownMenu.RadioGroup value={speed.choice} onValueChange={(value) => onSpeedChange(value as SpeedChoice)}>
           {CHOICES.map(({ id, label: name, hint }) => (
             <DropdownMenu.RadioItem key={id} value={id} className={MENU_ITEM}>

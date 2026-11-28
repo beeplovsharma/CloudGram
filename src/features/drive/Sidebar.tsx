@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { Cloud, LogOut } from "lucide-react";
 import { SlidingPill } from "../SlidingPill";
+import { useGlide } from "../useGlide";
 import type { PinnedFolder, Section, StorageUsage } from "@/core/drive/types";
 import { formatSize } from "@/core/drive/view";
 import { SECTIONS } from "./sections";
@@ -19,14 +20,15 @@ interface SidebarProps {
 // Relative, so items draw above the sliding pill that marks the active one.
 const ITEM =
   "relative flex h-10 w-full shrink-0 items-center rounded-full text-left text-sm font-medium transition-colors duration-200";
-const IDLE = "hover:bg-(--cg-hover)";
 const ACTIVE = "font-semibold text-(--cg-accent-text)";
+// Hover inside the list is a highlight gliding between items (see useGlide).
 
 export function Sidebar(props: SidebarProps) {
   const { section, folder, pinned, storage, onSection, onFolder, onLogout, className = "" } = props;
   const pinnedOpen = section === "my-files" && pinned.some((p) => p.path === folder);
   const used = formatSize(storage.usedBytes);
   const list = useRef<HTMLDivElement>(null);
+  const hover = useGlide("nav button", "rounded-full bg-(--cg-hover)");
 
   return (
     <aside
@@ -39,7 +41,14 @@ export function Sidebar(props: SidebarProps) {
         <span className="text-[17px] font-bold tracking-tight">CloudGram</span>
       </div>
 
-      <div ref={list} className="relative mt-[21px] min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={(node) => {
+          list.current = node;
+          hover.ref(node);
+        }}
+        className="relative mt-[21px] min-h-0 flex-1 overflow-y-auto"
+      >
+        {hover.pill}
         {/* The active item's background, gliding between items. */}
         <SlidingPill
           container={list}
@@ -56,7 +65,7 @@ export function Sidebar(props: SidebarProps) {
                 type="button"
                 aria-current={active ? "page" : undefined}
                 onClick={() => onSection(id)}
-                className={`${ITEM} gap-3.5 px-3.5 ${active ? ACTIVE : IDLE}`}
+                className={`${ITEM} gap-3.5 px-3.5 ${active ? ACTIVE : ""}`}
               >
                 <Icon className="size-[17px]" strokeWidth={1.8} />
                 {label}
@@ -78,7 +87,7 @@ export function Sidebar(props: SidebarProps) {
                   type="button"
                   aria-current={active ? "page" : undefined}
                   onClick={() => onFolder(path)}
-                  className={`${ITEM} gap-[13px] px-[13px] ${active ? ACTIVE : IDLE}`}
+                  className={`${ITEM} gap-[13px] px-[13px] ${active ? ACTIVE : ""}`}
                 >
                   <span className="size-2 shrink-0 rounded-full bg-(--cg-muted)" />
                   <span className="truncate">{name}</span>
@@ -95,7 +104,7 @@ export function Sidebar(props: SidebarProps) {
       </div>
 
       {onLogout && (
-        <button type="button" onClick={onLogout} className={`${ITEM} ${IDLE} mt-2 gap-3.5 px-3.5`}>
+        <button type="button" onClick={onLogout} className={`${ITEM} mt-2 gap-3.5 px-3.5 hover:bg-(--cg-hover)`}>
           <LogOut className="size-[17px]" strokeWidth={1.8} />
           Log out
         </button>
