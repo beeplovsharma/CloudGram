@@ -30,9 +30,38 @@
   color: var(--cg-text);
   font-family: "Inter Variable", Inter, system-ui, sans-serif;
   background:
-    radial-gradient(900px 700px at 10% 0%, rgb(90 174 247 / 0.22), transparent 70%),
-    radial-gradient(1000px 620px at 55% 105%, rgb(90 174 247 / 0.14), transparent 70%),
-    #edf2f8;
+    radial-gradient(70% 70% at 18% 12%, var(--cg-glow-a), transparent),
+    radial-gradient(65% 65% at 88% 92%, var(--cg-glow-b), transparent),
+    linear-gradient(135deg, var(--cg-base-a), var(--cg-base-b));
+  isolation: isolate;
+  /* Wallpaper: base, two soft glows, line doodles lit by a gradient, a vignette. */
+  --cg-base-a: #f4f7fd;
+  --cg-base-b: #f3f2fb;
+  --cg-glow-a: #dfe9ff;
+  --cg-glow-b: #ece3ff;
+  --cg-ink: linear-gradient(135deg, #3a6df0, #5a5ee8 50%, #8a55e6);
+  --cg-ink-opacity: 0.16;
+  --cg-vignette: 0.05;
+}
+
+/* The doodles: the gradient shows only through the tile's lines. */
+.cg::before,
+.cg::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.cg::before {
+  background: var(--cg-ink);
+  opacity: var(--cg-ink-opacity);
+  mask: url("../../assets/pattern-tile.svg") 0 0 / 1200px repeat;
+}
+
+.cg::after {
+  background: radial-gradient(75% 75% at 50% 50%, transparent 55%, rgb(0 0 0 / var(--cg-vignette)));
 }
 
 .dark .cg {
@@ -43,15 +72,16 @@
   --cg-accent-soft: rgb(90 174 247 / 0.17);
   --cg-line: rgb(255 255 255 / 0.085);
   --cg-line-top: rgb(255 255 255 / 0.14);
-  --cg-panel: rgb(125 160 215 / 0.095);
-  --cg-panel-hover: rgb(125 160 215 / 0.15);
-  --cg-card: rgb(125 160 215 / 0.075);
+  /* Telegram's Night tones: #0e1621 behind, #17212b panels, #202b36 raised. */
+  --cg-panel: rgb(23 33 43 / 0.88);
+  --cg-panel-hover: rgb(32 43 54 / 0.95);
+  --cg-card: rgb(23 33 43 / 0.8);
   --cg-nav-active: rgb(90 174 247 / 0.13);
   --cg-danger: #ff9b93;
-  --cg-sidebar: linear-gradient(180deg, rgb(110 150 215 / 0.05), rgb(125 160 215 / 0.095) 58%);
+  --cg-sidebar: linear-gradient(180deg, rgb(23 33 43 / 0.92), rgb(23 33 43 / 0.98) 58%);
   --cg-field: rgb(255 255 255 / 0.046);
   --cg-hover: rgb(255 255 255 / 0.045);
-  --cg-solid: #141b26;
+  --cg-solid: #17212b;
   --cg-shadow: 0 18px 40px rgb(0 0 0 / 0.38);
   --cg-kind-videos: #338ced;
   --cg-kind-images: #e76624;
@@ -61,11 +91,18 @@
   --cg-kind-other: #6b7380;
 
   background:
-    radial-gradient(520px 420px at 18% 8%, rgb(42 56 82 / 0.62), transparent 70%),
-    radial-gradient(900px 580px at 56% 104%, rgb(34 56 70 / 0.48), transparent 70%),
-    radial-gradient(640px 620px at 103% 58%, rgb(44 49 62 / 0.68), transparent 70%),
-    #07090c;
+    radial-gradient(70% 70% at 18% 12%, var(--cg-glow-a), transparent),
+    radial-gradient(65% 65% at 88% 92%, var(--cg-glow-b), transparent),
+    linear-gradient(135deg, var(--cg-base-a), var(--cg-base-b));
+  --cg-base-a: #070b16;
+  --cg-base-b: #07080f;
+  --cg-glow-a: #0f1a36;
+  --cg-glow-b: #1d1540;
+  --cg-ink: linear-gradient(135deg, #5b8cff, #7c6cff 50%, #b06bff);
+  --cg-ink-opacity: 0.17;
+  --cg-vignette: 0.5;
 }
+
 
 .cg-panel {
   background: var(--cg-panel);

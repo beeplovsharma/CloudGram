@@ -1,11 +1,11 @@
 @import "tailwindcss";
 
 html {
-  background: #edf2f8;
+  background: #eef0fb;
 }
 
 html.dark {
-  background: #07090c;
+  background: #070b16;
   color-scheme: dark;
 }
 
