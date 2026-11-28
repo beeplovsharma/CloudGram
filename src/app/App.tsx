@@ -55,7 +55,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
       onUpload={(files, folder) => drive.upload(files.map(fromBrowserFile), folder)}
       uploads={state.uploads}
       transfer={state.transfer}
-      uploadSpeed={preferences.uploadSpeed}
+      uploadSpeed={state.speed}
       onUploadSpeedChange={preferences.setUploadSpeed}
       uploadActions={{
         onPause: drive.pause,

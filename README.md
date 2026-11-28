@@ -61,18 +61,21 @@ account sees the same drive.
   panel header shows the total.
 - **Speed:** three files upload at once and share one limit on chunks in
   flight, so parallel files fill idle gaps rather than overloading the
-  connections. The upload panel's speed setting picks the limit, and it
-  applies immediately, even mid-upload:
+  connections. The limit has three levels:
 
-  | Setting  | Upload connections            | Chunks in flight |
-  | -------- | ----------------------------- | ---------------- |
-  | Standard | library default (4–8, as the official apps) | 8 (4 MB)  |
-  | Fast     | 8                             | 16 (8 MB)        |
-  | Max      | 16                            | 32 (16 MB)       |
+  | Level    | Upload connections                          | Chunks in flight |
+  | -------- | ------------------------------------------- | ---------------- |
+  | Standard | library default (4–8, as the official apps) | 8 (4 MB)         |
+  | Fast     | 8                                           | 16 (8 MB)        |
+  | Max      | 16                                          | 32 (16 MB)       |
 
-  The panel shows chunks in flight, connections and the average time per
-  chunk. If chunks take over 4 s each, Telegram is most likely throttling
-  (it does for accounts without Premium), and more connections won't help.
+  **Auto** (the default) picks the level by trying it
+  (`src/core/drive/autoSpeed.ts`). Every 8 s of uploading it steps up a
+  level, and keeps it only if throughput rose by 15% or more; otherwise it
+  steps back and waits a minute before trying again. If chunks average over
+  4 s, Telegram is throttling (it does for accounts without Premium), so Auto
+  drops to Standard. The speed dropdown in the upload panel's corner can fix a
+  level instead, and shows chunks in flight, connections and time per chunk.
 - Pausing one upload starts the next queued one. Short Telegram rate limits (up to 60 s) are
   waited out; longer ones fail the upload, and it can be retried. Closing the
   tab mid-upload asks for confirmation.

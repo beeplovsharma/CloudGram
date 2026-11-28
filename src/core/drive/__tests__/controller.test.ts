@@ -406,3 +406,33 @@ describe("transfer stats and speed", () => {
     expect(seen).toContainEqual(stats);
   });
 });
+
+describe("automatic speed", () => {
+  it("starts at standard and steps up as uploading proves faster", async () => {
+    const storage = createMemoryStorage({ maxPartBytes: 1024 * 1024 });
+    const levels: string[] = [];
+    storage.files.setSpeed = vi.fn((level) => void levels.push(level));
+    // Each progress report lands a second later.
+    let clock = 0;
+    const drive = new DriveController(storage, { newId: () => "id", now: () => (clock += 1000) });
+    drive.setSpeed("auto");
+    expect(drive.getState().speed).toEqual({ choice: "auto", active: "standard" });
+    drive.upload([localFile("big.bin", 40 * 1024 * 1024)], "/");
+    await settled(drive);
+    expect(levels[0]).toBe("standard");
+    expect(levels).toContain("fast");
+    expect(drive.getState().speed.choice).toBe("auto");
+  });
+
+  it("keeps a chosen level fixed", async () => {
+    const storage = createMemoryStorage({ maxPartBytes: 1024 * 1024 });
+    storage.files.setSpeed = vi.fn();
+    let clock = 0;
+    const drive = new DriveController(storage, { newId: () => "id", now: () => (clock += 1000) });
+    drive.setSpeed("max");
+    drive.upload([localFile("big.bin", 40 * 1024 * 1024)], "/");
+    await settled(drive);
+    expect(storage.files.setSpeed).toHaveBeenCalledTimes(1);
+    expect(drive.getState().speed).toEqual({ choice: "max", active: "max" });
+  });
+});

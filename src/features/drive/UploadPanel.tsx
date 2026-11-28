@@ -1,4 +1,6 @@
-import { Check, Pause, Play, RotateCw, X } from "lucide-react";
+import { Check, ChevronDown, Pause, Play, RotateCw, X } from "lucide-react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { SLOW_CHUNK_MS, type SpeedChoice } from "@/core/drive/autoSpeed";
 import type { UploadTask } from "@/core/drive/controller";
 import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
 import { formatSize, formatSpeed, formatTimeLeft } from "@/core/drive/view";
@@ -16,42 +18,91 @@ export interface UploadActions {
 interface UploadPanelProps extends UploadActions {
   uploads: UploadTask[];
   transfer: TransferStats | null;
-  speed: TransferSpeed;
-  onSpeedChange?: (speed: TransferSpeed) => void;
+  speed: { choice: SpeedChoice; active: TransferSpeed };
+  onSpeedChange?: (choice: SpeedChoice) => void;
 }
 
-const SPEEDS: { id: TransferSpeed; label: string }[] = [
-  { id: "standard", label: "Standard" },
-  { id: "fast", label: "Fast" },
-  { id: "max", label: "Max" },
+const LEVEL_LABEL: Record<TransferSpeed, string> = { standard: "Standard", fast: "Fast", max: "Max" };
+
+const CHOICES: { id: SpeedChoice; label: string; hint: string }[] = [
+  { id: "auto", label: "Auto", hint: "Finds the fastest setting for you" },
+  { id: "standard", label: "Standard", hint: "Like the official apps" },
+  { id: "fast", label: "Fast", hint: "For fast broadband" },
+  { id: "max", label: "Max", hint: "Big uploads, very fast line" },
 ];
 
-/** Chunks taking this long mean waiting, most likely on Telegram's limits. */
-const SLOW_CHUNK_MS = 4000;
+const MENU_ITEM =
+  "flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 data-[highlighted]:bg-(--cg-hover)";
 
-/** "12/16 chunks in flight · 8 connections · 0.9 s per chunk". */
-function TransferLine({ transfer }: { transfer: TransferStats }) {
-  const parts = [`${transfer.chunksInFlight}/${transfer.chunkLimit} chunks in flight`];
-  if (transfer.connections !== null) {
-    parts.push(`${transfer.connections} ${transfer.connections === 1 ? "connection" : "connections"}`);
-  }
-  if (transfer.chunkMs !== null) parts.push(`${(transfer.chunkMs / 1000).toFixed(1)} s per chunk`);
-  const slow = transfer.chunkMs !== null && transfer.chunkMs > SLOW_CHUNK_MS;
+/** "8/16 chunks · 8 connections · 0.9 s each", with a note when Telegram throttles. */
+function transferSummary(transfer: TransferStats): { line: string; throttled: boolean } {
+  const parts = [`${transfer.chunksInFlight}/${transfer.chunkLimit} chunks`];
+  if (transfer.connections !== null) parts.push(`${transfer.connections} connections`);
+  if (transfer.chunkMs !== null) parts.push(`${(transfer.chunkMs / 1000).toFixed(1)} s each`);
+  return { line: parts.join(" · "), throttled: transfer.chunkMs !== null && transfer.chunkMs > SLOW_CHUNK_MS };
+}
+
+/** The speed setting, plus what the transfers are doing, tucked in one small menu. */
+function SpeedMenu(props: {
+  speed: UploadPanelProps["speed"];
+  onSpeedChange: (choice: SpeedChoice) => void;
+  transfer: TransferStats | null;
+  bulk: { label: string; onSelect: () => void }[];
+}) {
+  const { speed, onSpeedChange, transfer, bulk } = props;
+  const summary = transfer && transferSummary(transfer);
+  const label = speed.choice === "auto" ? `Auto · ${LEVEL_LABEL[speed.active]}` : LEVEL_LABEL[speed.active];
   return (
-    <p className="px-3 pb-1 text-[11px] leading-4 text-(--cg-faint) tabular-nums" aria-live="off">
-      {parts.join(" · ")}
-      {slow && (
-        <span className="block text-(--cg-muted)">
-          Chunks are slow to be accepted: Telegram is probably limiting speed. More connections won’t help with that.
-        </span>
-      )}
-    </p>
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <button
+          type="button"
+          aria-label={`Upload speed: ${label}`}
+          className="flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-(--cg-muted) hover:bg-(--cg-hover) hover:text-(--cg-text) data-[state=open]:bg-(--cg-hover)"
+        >
+          {label}
+          {summary?.throttled && <span aria-hidden className="size-1.5 rounded-full bg-(--cg-danger)" />}
+          <ChevronDown className="size-3.5" />
+        </button>
+      </DropdownMenu.Trigger>
+      {/* No portal: the menu stays inside .cg so it inherits the theme colours. */}
+      <DropdownMenu.Content align="end" side="top" sideOffset={6} className="cg-panel cg-menu z-50 w-64 rounded-2xl p-1.5">
+        <DropdownMenu.RadioGroup value={speed.choice} onValueChange={(value) => onSpeedChange(value as SpeedChoice)}>
+          {CHOICES.map(({ id, label: name, hint }) => (
+            <DropdownMenu.RadioItem key={id} value={id} className={MENU_ITEM}>
+              <span className="grid size-4 shrink-0 place-items-center pt-0.5">
+                <DropdownMenu.ItemIndicator>
+                  <Check className="size-4 text-(--cg-accent-text)" />
+                </DropdownMenu.ItemIndicator>
+              </span>
+              <span className="min-w-0">
+                <span className="block font-medium">{name}</span>
+                <span className="block text-xs text-(--cg-muted)">{hint}</span>
+              </span>
+            </DropdownMenu.RadioItem>
+          ))}
+        </DropdownMenu.RadioGroup>
+        {summary && (
+          <DropdownMenu.Label className="px-3 pt-2 pb-1 text-[11px] leading-4 text-(--cg-faint) tabular-nums">
+            {summary.line}
+            {summary.throttled && (
+              <span className="block text-(--cg-muted)">Telegram is limiting speed; a higher setting won’t help.</span>
+            )}
+          </DropdownMenu.Label>
+        )}
+        {bulk.length > 0 && <DropdownMenu.Separator className="my-1 h-px bg-(--cg-line)" />}
+        {bulk.map(({ label: name, onSelect }) => (
+          <DropdownMenu.Item key={name} onSelect={onSelect} className={MENU_ITEM}>
+            {name}
+          </DropdownMenu.Item>
+        ))}
+      </DropdownMenu.Content>
+    </DropdownMenu.Root>
   );
 }
 
 const ICON_BUTTON =
   "grid size-8 shrink-0 place-items-center rounded-full text-(--cg-muted) hover:bg-(--cg-hover) hover:text-(--cg-text) disabled:pointer-events-none disabled:opacity-40";
-const TEXT_BUTTON = "text-xs font-semibold text-(--cg-accent-text) hover:underline";
 
 const isActive = (task: UploadTask) =>
   task.status === "queued" || task.status === "uploading" || task.status === "saving";
@@ -116,6 +167,11 @@ export function UploadPanel({ uploads, transfer, speed, onSpeedChange, ...action
   const paused = uploads.filter((t) => t.status === "paused");
   const finished = uploads.length - active.length - paused.length;
   const totalSpeed = uploads.reduce((sum, t) => sum + (t.status === "uploading" ? (t.bytesPerSecond ?? 0) : 0), 0);
+  const bulk = [
+    ...(active.some((t) => t.status !== "saving") ? [{ label: "Pause all", onSelect: actions.onPauseAll }] : []),
+    ...(paused.length > 0 ? [{ label: "Resume all", onSelect: actions.onResumeAll }] : []),
+    ...(finished > 0 ? [{ label: "Clear finished", onSelect: actions.onClearFinished }] : []),
+  ];
   const title =
     active.length > 0
       ? `Uploading ${active.length} ${active.length === 1 ? "file" : "files"}`
@@ -128,41 +184,22 @@ export function UploadPanel({ uploads, transfer, speed, onSpeedChange, ...action
       aria-label="Uploads"
       className="cg-panel cg-menu fixed right-4 bottom-4 z-30 flex max-h-[50dvh] w-[min(380px,calc(100vw-2rem))] flex-col rounded-[24px] p-2"
     >
-      <header className="flex items-center gap-3 px-3 py-2">
+      <header className="flex items-center gap-2 py-1 pr-1 pl-3">
         <h2 className="text-sm font-semibold">{title}</h2>
-        {totalSpeed > 0 && <span className="text-xs text-(--cg-muted)" aria-label="Upload speed">{formatSpeed(totalSpeed)}</span>}
-        <span className="ml-auto flex items-center gap-3">
-          {active.some((t) => t.status !== "saving") && (
-            <button type="button" onClick={actions.onPauseAll} className={TEXT_BUTTON}>Pause all</button>
-          )}
-          {paused.length > 0 && (
-            <button type="button" onClick={actions.onResumeAll} className={TEXT_BUTTON}>Resume all</button>
-          )}
-          {finished > 0 && (
-            <button type="button" onClick={actions.onClearFinished} className={TEXT_BUTTON}>Clear finished</button>
-          )}
-        </span>
+        {totalSpeed > 0 && (
+          <span className="text-xs text-(--cg-muted) tabular-nums" aria-label="Upload speed">{formatSpeed(totalSpeed)}</span>
+        )}
+        <span className="ml-auto" />
+        {onSpeedChange ? (
+          <SpeedMenu speed={speed} onSpeedChange={onSpeedChange} transfer={transfer} bulk={bulk} />
+        ) : (
+          bulk.map(({ label, onSelect }) => (
+            <button key={label} type="button" onClick={onSelect} className="px-1 text-xs font-semibold text-(--cg-accent-text) hover:underline">
+              {label}
+            </button>
+          ))
+        )}
       </header>
-      {onSpeedChange && (
-        <div className="flex items-center gap-2 px-3 pb-1">
-          <span id="upload-speed-label" className="text-xs text-(--cg-muted)">Speed</span>
-          <div role="radiogroup" aria-labelledby="upload-speed-label" className="flex rounded-full bg-(--cg-field) p-0.5">
-            {SPEEDS.map(({ id, label }) => (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={speed === id}
-                onClick={() => onSpeedChange(id)}
-                className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${speed === id ? "bg-(--cg-accent) text-(--cg-on-accent)" : "text-(--cg-muted) hover:text-(--cg-text)"}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-      {transfer && <TransferLine transfer={transfer} />}
       <ul className="min-h-0 overflow-y-auto">
         {uploads.map((task) => {
           const fraction = task.size > 0 ? task.sentBytes / task.size : 0;

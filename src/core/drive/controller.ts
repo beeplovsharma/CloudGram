@@ -12,6 +12,7 @@
 import { AuthError } from "../ports/telegramAuth";
 import type { ByteSource, LocalFile, StorageChannel, TransferSpeed, TransferStats } from "../ports/storage";
 import { describeError } from "../auth/messages";
+import { AutoSpeed, type SpeedChoice } from "./autoSpeed";
 import { Catalog, encodeEntry, MAX_ENTRY_LENGTH, type AddFileEntry } from "./catalog";
 import type { DriveItem, StoredPart } from "./types";
 
@@ -43,6 +44,8 @@ export interface DriveState {
   uploads: UploadTask[];
   /** What the transfers are doing, while any upload runs. */
   transfer: TransferStats | null;
+  /** The chosen speed setting, and the level in use: Auto picks it. */
+  speed: { choice: SpeedChoice; active: TransferSpeed };
 }
 
 export interface DriveOptions {
@@ -80,7 +83,14 @@ export class SpeedMeter {
   }
 }
 
-const INITIAL: DriveState = { status: "loading", error: null, items: [], uploads: [], transfer: null };
+const INITIAL: DriveState = {
+  status: "loading",
+  error: null,
+  items: [],
+  uploads: [],
+  transfer: null,
+  speed: { choice: "auto", active: "standard" },
+};
 
 /** Byte ranges of at most `max` bytes covering `size` bytes. */
 export function splitIntoParts(size: number, max: number): { offset: number; length: number }[] {
@@ -126,6 +136,9 @@ export class DriveController {
   private readonly stored = new Map<string, StoredPart[]>();
   private loading: Promise<void> | null = null;
   private running = 0;
+  private auto = new AutoSpeed();
+  /** Bytes sent by all uploads in this session, for Auto's measurements. */
+  private bytesSent = 0;
   private readonly parallel: number;
   private readonly newId: () => string;
   private readonly now: () => number;
@@ -209,10 +222,22 @@ export class DriveController {
   };
 
   /** Applies at once, including to uploads under way. */
-  setSpeed = (speed: TransferSpeed): void => {
-    this.storage.files.setSpeed?.(speed);
-    this.refreshTransfer();
+  setSpeed = (choice: SpeedChoice): void => {
+    if (choice === "auto") {
+      // Start from the safe level and measure upwards.
+      this.auto = new AutoSpeed();
+      this.applyLevel(this.auto.level);
+    } else {
+      this.applyLevel(choice);
+    }
+    this.set({ speed: { choice, active: this.state.speed.active } });
   };
+
+  private applyLevel(level: TransferSpeed): void {
+    this.storage.files.setSpeed?.(level);
+    this.set({ speed: { ...this.state.speed, active: level } });
+    this.refreshTransfer();
+  }
 
   /** Cancels every upload, for example when the user signs out. */
   cancelAll = (): void => {
@@ -256,6 +281,8 @@ export class DriveController {
       this.update(next.id, { status: "uploading" });
       void this.uploadOne(next).finally(() => {
         this.running--;
+        // Idle time would read as a slow connection.
+        if (this.running === 0) this.auto.pause();
         this.refreshTransfer();
         void this.pump();
       });
@@ -282,10 +309,18 @@ export class DriveController {
     let done = sizeOf(parts);
     // Measured afresh each run: bytes sent before a pause say nothing about now.
     const meter = new SpeedMeter();
+    let reported = done;
     const progress = (sentBytes: number) => {
-      meter.add(this.now(), sentBytes);
+      const at = this.now();
+      meter.add(at, sentBytes);
+      this.bytesSent += Math.max(0, sentBytes - reported);
+      reported = sentBytes;
       this.update(task.id, { sentBytes, bytesPerSecond: meter.bytesPerSecond });
       this.refreshTransfer();
+      if (this.state.speed.choice === "auto") {
+        const level = this.auto.sample(at, this.bytesSent, this.state.transfer?.chunkMs ?? null);
+        if (level) this.applyLevel(level);
+      }
     };
     this.update(task.id, { status: "uploading", sentBytes: done, bytesPerSecond: null, error: null });
     try {

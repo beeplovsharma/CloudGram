@@ -2,6 +2,7 @@ import "./theme.css";
 import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { LayoutGrid, List } from "lucide-react";
 import type { UploadTask } from "@/core/drive/controller";
+import type { SpeedChoice } from "@/core/drive/autoSpeed";
 import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
 import type {
   DriveItem,
@@ -30,8 +31,8 @@ export interface DriveScreenProps {
   onUpload?: (files: File[], folder: string) => void;
   uploads?: UploadTask[];
   transfer?: TransferStats | null;
-  uploadSpeed?: TransferSpeed;
-  onUploadSpeedChange?: (speed: TransferSpeed) => void;
+  uploadSpeed?: { choice: SpeedChoice; active: TransferSpeed };
+  onUploadSpeedChange?: (choice: SpeedChoice) => void;
   uploadActions?: UploadActions;
   /** Shown instead of the file list while the catalog loads or fails to. */
   loadState?: { status: "loading" | "error"; message: string; onRetry?: () => void };
@@ -52,7 +53,7 @@ const VIEWS = [
 export function DriveScreen(props: DriveScreenProps) {
   const { items, folderPaths, pinned, storage, newMenu: menu = {} } = props;
   const { onUpload, uploads = [], uploadActions, loadState } = props;
-  const { transfer = null, uploadSpeed = "standard", onUploadSpeedChange } = props;
+  const { transfer = null, uploadSpeed = { choice: "auto", active: "standard" }, onUploadSpeedChange } = props;
   const { theme, onThemeChange, view, onViewChange, onLogout } = props;
   const dark = theme === "dark";
   const [section, setSection] = useState<Section>("my-files");

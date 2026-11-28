@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Theme, ViewMode } from "@/core/drive/types";
-import type { TransferSpeed } from "@/core/ports/storage";
+import type { SpeedChoice } from "@/core/drive/autoSpeed";
 
 /** A choice remembered in this browser. Falls back when storage is blocked. */
 function useRemembered<T extends string>(key: string, choices: readonly T[], fallback: T) {
@@ -27,10 +27,11 @@ function useRemembered<T extends string>(key: string, choices: readonly T[], fal
 export function usePreferences() {
   const [theme, setTheme] = useRemembered<Theme>("cloudgram.theme", ["dark", "light"], "dark");
   const [view, setView] = useRemembered<ViewMode>("cloudgram.view", ["list", "grid"], "list");
-  const [uploadSpeed, setUploadSpeed] = useRemembered<TransferSpeed>(
-    "cloudgram.uploadSpeed",
-    ["standard", "fast", "max"],
-    "standard"
+  // A new key: the first speed setting saved "standard" for everyone, which would hide Auto.
+  const [uploadSpeed, setUploadSpeed] = useRemembered<SpeedChoice>(
+    "cloudgram.uploadSpeedChoice",
+    ["auto", "standard", "fast", "max"],
+    "auto"
   );
 
   useEffect(() => {
