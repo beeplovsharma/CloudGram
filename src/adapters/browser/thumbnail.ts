@@ -12,6 +12,8 @@ const VIDEO_TIMEOUT_MS = 10_000;
 
 export async function makeThumbnail(file: File): Promise<Uint8Array | null> {
   try {
+    const svg = file.type === "image/svg+xml" || /\.svg$/i.test(file.name);
+    if (svg && file.size <= MAX_IMAGE_BYTES) return await viaImage(file);
     if (file.type.startsWith("image/") && file.size <= MAX_IMAGE_BYTES) {
       const bitmap = await createImageBitmap(file);
       try {
@@ -25,6 +27,25 @@ export async function makeThumbnail(file: File): Promise<Uint8Array | null> {
     // Formats the browser can't decode, such as HEIC in most of them.
   }
   return null;
+}
+
+/**
+ * Decodes through an <img>, which handles SVG where createImageBitmap can't.
+ * Scripts in an SVG never run in an <img>. One with only a viewBox has no
+ * size, so it is drawn at the largest preview size.
+ */
+function viaImage(file: File): Promise<Uint8Array | null> {
+  const url = URL.createObjectURL(file.type ? file : new Blob([file], { type: "image/svg+xml" }));
+  const image = new Image();
+  return new Promise<Uint8Array | null>((resolve) => {
+    image.onload = () => {
+      const width = image.naturalWidth || MAX_SIDE;
+      const height = image.naturalHeight || MAX_SIDE;
+      encode(image, width, height).then(resolve, () => resolve(null));
+    };
+    image.onerror = () => resolve(null);
+    image.src = url;
+  }).finally(() => URL.revokeObjectURL(url));
 }
 
 /** Scales to fit 320 px and encodes as JPEG, lowering quality until it fits. */

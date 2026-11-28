@@ -94,13 +94,13 @@
     radial-gradient(70% 70% at 18% 12%, var(--cg-glow-a), transparent),
     radial-gradient(65% 65% at 88% 92%, var(--cg-glow-b), transparent),
     linear-gradient(135deg, var(--cg-base-a), var(--cg-base-b));
-  --cg-base-a: #070b16;
-  --cg-base-b: #07080f;
-  --cg-glow-a: #0f1a36;
-  --cg-glow-b: #1d1540;
+  --cg-base-a: #04060c;
+  --cg-base-b: #040509;
+  --cg-glow-a: #0a1226;
+  --cg-glow-b: #130e2b;
   --cg-ink: linear-gradient(135deg, #5b8cff, #7c6cff 50%, #b06bff);
-  --cg-ink-opacity: 0.17;
-  --cg-vignette: 0.5;
+  --cg-ink-opacity: 0.09;
+  --cg-vignette: 0.65;
 }
 
 

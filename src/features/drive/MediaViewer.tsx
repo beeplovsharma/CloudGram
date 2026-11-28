@@ -8,7 +8,7 @@ import { useContext, useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChevronLeft, ChevronRight, Download, Music, X } from "lucide-react";
 import type { DriveItem } from "@/core/drive/types";
-import { fileKind, formatSize } from "@/core/drive/view";
+import { fileKind, formatSize, mediaType } from "@/core/drive/view";
 import { ThemeRoot } from "./menus";
 
 export interface MediaViewerProps {
@@ -125,7 +125,8 @@ export function MediaViewer(props: MediaViewerProps) {
                 src={load.url}
                 alt={current.name}
                 onError={unplayable}
-                className="cg-appear max-h-full max-w-full rounded-lg object-contain"
+                // An SVG with only a viewBox has no size of its own; let it fill the space.
+                className={`cg-appear max-h-full max-w-full rounded-lg object-contain ${mediaType(current) === "image/svg+xml" ? "size-full" : ""}`}
               />
             )}
             {current && load.status === "ready" && kind === "videos" && (

@@ -118,6 +118,47 @@ export function hasPreview(item: Pick<DriveItem, "name" | "type">): boolean {
   return kind === "images" || kind === "videos";
 }
 
+const MEDIA_TYPES: Record<string, string> = {
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  heic: "image/heic",
+  heif: "image/heif",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
+  ogv: "video/ogg",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  flac: "audio/flac",
+  ogg: "audio/ogg",
+  opus: "audio/opus",
+};
+
+/**
+ * The MIME type to serve a file as. Stored types can be missing or generic,
+ * and browsers never guess that a file is SVG, so the extension fills in.
+ */
+export function mediaType(item: Pick<DriveItem, "name" | "type">): string {
+  const stored = item.type ?? "";
+  if (stored && stored !== "application/octet-stream") return stored;
+  const name = item.name.replace(SPLIT_SUFFIX, "");
+  const dot = name.lastIndexOf(".");
+  return (dot > 0 && MEDIA_TYPES[name.slice(dot + 1).toLowerCase()]) || stored || "application/octet-stream";
+}
+
 /** Images, videos and audio open in the viewer; other files are downloaded. */
 export function canOpen(item: Pick<DriveItem, "name" | "type" | "parts">): boolean {
   const kind = fileKind(item);

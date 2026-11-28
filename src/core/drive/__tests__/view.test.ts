@@ -4,6 +4,7 @@ import {
   childFolders,
   extensionBadge,
   fileKind,
+  mediaType,
   storageByKind,
   formatModified,
   formatSize,
@@ -174,5 +175,15 @@ describe("archive and trash listings", () => {
     expect(ids("my-files", "e")).toEqual([]);
     expect(ids("archive", "kep")).toEqual(["kept"]);
     expect(ids("trash", "o")).toEqual(["both", "gone"]);
+  });
+});
+
+describe("mediaType", () => {
+  it("keeps a stored type, and fills in a missing or generic one from the extension", () => {
+    expect(mediaType({ name: "a.svg", type: "image/svg+xml" })).toBe("image/svg+xml");
+    expect(mediaType({ name: "logo.SVG", type: "" })).toBe("image/svg+xml");
+    expect(mediaType({ name: "logo.svg", type: "application/octet-stream" })).toBe("image/svg+xml");
+    expect(mediaType({ name: "movie.mkv.002", type: "" })).toBe("video/x-matroska");
+    expect(mediaType({ name: "notes", type: "" })).toBe("application/octet-stream");
   });
 });

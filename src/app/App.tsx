@@ -6,7 +6,7 @@ import { buildSampleDrive } from "@/adapters/sample/sampleDrive";
 import { DEMO_NOTICES } from "@/adapters/telegram/demoAuth";
 import { DriveController } from "@/core/drive/controller";
 import type { DriveItem } from "@/core/drive/types";
-import { storageByKind, totalBytes } from "@/core/drive/view";
+import { mediaType, storageByKind, totalBytes } from "@/core/drive/view";
 import { LoginScreen } from "@/features/auth/LoginScreen";
 import { DriveScreen } from "@/features/drive/DriveScreen";
 import { usePreferences } from "./preferences";
@@ -35,7 +35,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
         streamer.open({
           name: item.name,
           size: item.size,
-          type: item.type ?? "",
+          type: mediaType(item),
           read: (start, end, signal) => drive.readRange(item, start, end, signal),
         }),
       release: streamer.close,
