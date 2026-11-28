@@ -104,6 +104,14 @@ account sees the same drive.
   so a finger scrolls and long-presses as expected. The viewer changes file
   with a sideways swipe. Text fields use 16 px type on phones, as iOS zooms
   into smaller ones, and hover effects apply only where there is a pointer.
+- **iPhone:** Add to Home Screen gives a CloudGram icon and opens full
+  screen, without Safari's bars (`public/manifest.webmanifest`,
+  `apple-touch-icon.png`). The status bar and Safari's toolbar take the
+  theme's colour (`theme-color`, updated on switching theme). The page doesn't
+  rubber-band, double-tap doesn't zoom (pinch still does), text doesn't
+  inflate in landscape, and dialogs open near the top so the keyboard doesn't
+  cover them. A long-press cancels its own touch end, since the mouse events
+  and click that follow would close the menu and select the file beneath.
 - **Drag and drop:** drag a file or folder onto a folder card or a breadcrumb
   to move it there. Files dragged in from the computer upload into the folder
   they're dropped on, or into the open folder when dropped elsewhere.

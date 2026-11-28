@@ -25,6 +25,10 @@ function useRemembered<T extends string>(key: string, choices: readonly T[], fal
   return [value, setValue] as const;
 }
 
+
+/** The colour behind the app in each theme, for the browser's own bars. */
+const THEME_COLORS = { dark: "#04060c", light: "#f4f7fd" } as const;
+
 export function usePreferences() {
   const [theme, setTheme] = useRemembered<Theme>("cloudgram.theme", ["dark", "light"], "dark");
   const [view, setView] = useRemembered<ViewMode>("cloudgram.view", ["list", "grid"], "list");
@@ -48,6 +52,8 @@ export function usePreferences() {
   // A layout effect, so the class is in place by the time `flushSync` returns below.
   useLayoutEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
+    // Safari's toolbar and the iPhone status bar take the page's colour.
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLORS[theme]);
   }, [theme]);
 
   /**

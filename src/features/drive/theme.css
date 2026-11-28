@@ -353,6 +353,11 @@ button.cg-panel.cg-panel:hover {
   }
 }
 
+/* No double-tap zoom, which also makes iOS wait before every tap; pinch still works. */
+.cg {
+  touch-action: manipulation;
+}
+
 /* Long-press opens our menu; keep iOS from also offering its own. */
 .cg [data-file-id] {
   -webkit-touch-callout: none;

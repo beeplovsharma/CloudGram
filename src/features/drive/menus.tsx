@@ -35,8 +35,10 @@ export interface MenuEntry {
 export function RightClickMenu({ items, children }: { items: (MenuEntry | null)[]; children: ReactElement }) {
   const root = useContext(ThemeRoot);
   const glide = useGlide(MENU_OPTIONS, MENU_GLIDE);
+  /** The menu is open, opened by this trigger. */
+  const open = useRef(false);
   return (
-    <ContextMenu.Root>
+    <ContextMenu.Root onOpenChange={(value) => (open.current = value)}>
       <ContextMenu.Trigger
         asChild
         // Menus nest (a file's inside the list's). A touch press starts a
@@ -44,6 +46,13 @@ export function RightClickMenu({ items, children }: { items: (MenuEntry | null)[
         // it to itself; otherwise both menus open at once.
         onPointerDown={(event) => {
           if (event.pointerType === "touch") event.stopPropagation();
+        }}
+        // Lifting the finger after a long-press makes the browser send mouse
+        // events and a click (iOS Safari does too). They would focus the file
+        // under the menu, which closes the menu, and select or open the file.
+        // Cancelling the touch's end cancels all of them.
+        onTouchEnd={(event) => {
+          if (open.current) event.preventDefault();
         }}
       >
         {children}
@@ -76,7 +85,8 @@ function Modal(props: { open: boolean; onClose: () => void; title: string; child
         <Dialog.Overlay className="cg-fade fixed inset-0 z-50 bg-black/45" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="cg-panel cg-menu fixed top-1/2 left-1/2 z-50 w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-[28px] p-5"
+          // Near the top on phones, where the keyboard would cover a centred dialog's field and buttons.
+          className="cg-panel cg-menu fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(420px,calc(100vw-1.5rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[28px] p-5 max-sm:top-[max(0.75rem,env(safe-area-inset-top))] max-sm:translate-y-0"
         >
           <Dialog.Title className="text-base font-semibold">{props.title}</Dialog.Title>
           {props.children}

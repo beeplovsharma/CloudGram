@@ -339,7 +339,7 @@ function Step({ state, actions }: Omit<LoginScreenProps, "notice">) {
 
 export function LoginScreen({ state, actions, notice }: LoginScreenProps) {
   return (
-    <div className="cg flex h-dvh overflow-y-auto p-4">
+    <div className="cg flex h-dvh overflow-y-auto overscroll-contain p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
       <main className="m-auto w-full max-w-[400px] space-y-4">
         <div className="cg-panel space-y-5 rounded-[32px] px-6 py-8 sm:px-8">
           <span className="cg-glow mx-auto grid size-12 place-items-center rounded-2xl bg-(--cg-accent) text-(--cg-on-accent)">

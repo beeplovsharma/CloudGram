@@ -9,6 +9,18 @@ html.dark {
   color-scheme: dark;
 }
 
+html {
+  /* iOS enlarges text in landscape unless told not to. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+html,
+body {
+  /* The app scrolls inside itself; the page shouldn't bounce like a website. */
+  overscroll-behavior: none;
+}
+
 body {
   margin: 0;
 }
