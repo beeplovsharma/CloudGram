@@ -179,6 +179,32 @@ describe("the vault", () => {
   });
 });
 
+describe("removing the password", () => {
+  it("needs the right password and an empty vault, then turns the vault off everywhere", async () => {
+    const storage = createMemoryStorage();
+    const drive = new DriveController(storage, { vaultRounds: ROUNDS });
+    await drive.load();
+    await drive.setUpVault(PASSWORD);
+    await drive.uploadToVault([patterned("kept.txt", 10)]);
+    await settled(drive);
+
+    await expect(drive.removeVaultPassword("not it at all")).rejects.toThrow("password is wrong");
+    await expect(drive.removeVaultPassword(PASSWORD)).rejects.toThrow("Move or delete");
+    expect(drive.getState().vault.status).toBe("unlocked");
+
+    await drive.deleteForever(drive.getState().items.filter((i) => i.vault).map((i) => i.id));
+    await drive.removeVaultPassword(PASSWORD);
+    expect(drive.getState().vault.status).toBe("none");
+
+    const other = new DriveController(storage, { vaultRounds: ROUNDS });
+    await other.load();
+    expect(other.getState().vault.status).toBe("none");
+    // And a new one can be set up with another password.
+    await other.setUpVault("a fresh password");
+    expect(other.getState().vault.status).toBe("unlocked");
+  });
+});
+
 describe("locking hides names", () => {
   it("clears finished vault transfers and leaves no vault names on screen", async () => {
     const drive = new DriveController(createMemoryStorage(), { vaultRounds: ROUNDS });

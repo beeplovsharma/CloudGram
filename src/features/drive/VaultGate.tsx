@@ -3,7 +3,7 @@
  * while it's closed, and in a dialog when another action needs it open.
  */
 import { useState, type FormEvent } from "react";
-import { KeyRound, Loader2, LockKeyhole, ShieldCheck } from "lucide-react";
+import { KeyRound, Loader2, LockKeyhole, LockKeyholeOpen, ShieldCheck } from "lucide-react";
 
 /** Matches the controller's VAULT_PASSWORD_MIN. */
 const MIN_LENGTH = 8;
@@ -162,6 +162,73 @@ export function VaultPasswordForm({ onChange, onDone }: { onChange: (current: st
       <button type="submit" disabled={!ready || busy} className={PRIMARY}>
         {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <KeyRound className="size-4" aria-hidden />}
         {busy ? "Changing…" : "Change password"}
+      </button>
+    </form>
+  );
+}
+
+/**
+ * Removes the Vault password, turning the Vault off. Only once it's empty:
+ * encrypted files can't be read without the password.
+ */
+export function VaultRemoveForm({
+  files,
+  onRemove,
+  onDone,
+}: {
+  /** How many files are still in the Vault. */
+  files: number;
+  onRemove: (password: string) => Promise<void>;
+  onDone: () => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ready = files === 0 && password.length > 0;
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!ready || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onRemove(password);
+      onDone();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Something went wrong. Please try again.");
+      setPassword("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} className="mt-4 space-y-3">
+      {files > 0 ? (
+        <p className="rounded-2xl bg-(--cg-accent-soft) px-4 py-3 text-xs leading-5 text-(--cg-accent-text)">
+          The Vault still holds {files === 1 ? "1 file" : `${files} files`}. Files in it can’t be read without the password,
+          so move them out of the Vault (or delete them) first.
+        </p>
+      ) : (
+        <p className="text-xs leading-5 text-(--cg-muted)">
+          This turns the Vault off. You can set it up again later with a new password.
+        </p>
+      )}
+      <input
+        type="password"
+        aria-label="Current password"
+        placeholder="Current password"
+        autoComplete="current-password"
+        autoFocus
+        disabled={files > 0}
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        className={FIELD}
+      />
+      {error && <p role="alert" className="text-sm text-(--cg-danger)">{error}</p>}
+      <button type="submit" disabled={!ready || busy} className={PRIMARY}>
+        {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <LockKeyholeOpen className="size-4" aria-hidden />}
+        {busy ? "Removing…" : "Remove password"}
       </button>
     </form>
   );

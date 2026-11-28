@@ -74,7 +74,8 @@ account sees the same drive.
   can't be reordered or cut short unnoticed. Telegram sees only ciphertext
   named `vault-<id>.bin`, with no thumbnail; the catalog holds only sealed
   details (`vault`, `vadd`, `vset` entries). Changing the password re-wraps
-  the vault key and nothing else. **A forgotten password can't be reset: the
+  the vault key and nothing else; removing it (an `unvault` entry) turns an
+  empty vault off. **A forgotten password can't be reset: the
   files are gone.** Moving a file in or out stores it again, encrypted or
   decrypted, through the upload queue (so it can pause and resume), and
   deletes the original only once the copy is saved. Vault files open, play

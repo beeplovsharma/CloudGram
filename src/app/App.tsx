@@ -109,6 +109,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
         unlock: drive.unlockVault,
         lock: drive.lockVault,
         changePassword: drive.changeVaultPassword,
+        removePassword: drive.removeVaultPassword,
         upload: (files) => drive.uploadToVault(files.map(fromBrowserFile)),
         moveIn: drive.moveToVault,
         moveOut: drive.moveOutOfVault,

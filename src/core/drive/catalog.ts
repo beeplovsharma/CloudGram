@@ -12,6 +12,7 @@
  *   cloudgram/1 {"op":"mvdir","path":"/Work/New","to":"/Archive/Old","at":…}
  *   cloudgram/1 {"op":"rmdir","path":"/Work/Old","at":…}
  *   cloudgram/1 {"op":"vault","salt":…,"rounds":…,"iv":…,"key":…,"at":…}
+ *   cloudgram/1 {"op":"unvault","at":…}
  *   cloudgram/1 {"op":"vadd","id":"…","sealed":{"iv":…,"data":…},"at":…,"parts":[…]}
  *   cloudgram/1 {"op":"vset","id":"…","sealed":{…},"at":…}
  *   cloudgram/1 {"op":"trash","ids":["…","…"],"at":…} and likewise restore,
@@ -20,7 +21,8 @@
  * mvdir renames or moves a folder with everything in it, in one entry.
  * A copy names the same messages as its source, so nothing is uploaded again.
  * Vault entries hold only what's encrypted (vaultCrypto.ts): `vault` the
- * password-wrapped vault key, the latest one counting; `vadd` a vault file's
+ * password-wrapped vault key, the latest one counting; `unvault` removes the
+ * (by then empty) vault and its password; `vadd` a vault file's
  * sealed details and its parts; `vset` new sealed details, as for a rename.
  * Trash and archive only flag files; delete removes them from the catalog,
  * and their messages are deleted once no other file (a copy) still uses them.
@@ -100,6 +102,12 @@ export interface VaultEntry extends VaultSetup {
   at: number;
 }
 
+/** Removes the vault and its password. Written only once the vault is empty. */
+export interface UnvaultEntry {
+  op: "unvault";
+  at: number;
+}
+
 /** A file in the vault: everything but its stored parts is sealed. */
 export interface VaultAddEntry {
   op: "vadd";
@@ -146,6 +154,7 @@ export type CatalogEntry =
   | MoveFolderEntry
   | RemoveFolderEntry
   | VaultEntry
+  | UnvaultEntry
   | VaultAddEntry
   | VaultSetEntry
   | BulkEntry;
@@ -229,6 +238,7 @@ export function decodeEntry(text: string): CatalogEntry | null {
     const ok = [salt, iv, key].every((v) => isText(v, 512) && v !== "") && isCount(rounds) && Number(rounds) > 0 && isCount(at);
     return ok ? { op, salt: salt as string, rounds: rounds as number, iv: iv as string, key: key as string, at: at as number } : null;
   }
+  if (op === "unvault") return isCount(at) ? { op, at } : null;
   if (op === "vadd" || op === "vset") {
     const sealed = raw.sealed as Record<string, unknown> | undefined;
     if (!isId(id) || !isCount(at) || !isText(sealed?.iv, 64) || !isText(sealed?.data, 4096)) return null;
@@ -305,6 +315,9 @@ export class Catalog {
         this.vault = setup;
         return;
       }
+      case "unvault":
+        this.vault = null;
+        return;
       case "vadd":
         if (!this.vaultById.has(entry.id)) this.vaultById.set(entry.id, { id: entry.id, sealed: entry.sealed, parts: entry.parts });
         return;

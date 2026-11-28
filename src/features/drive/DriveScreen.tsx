@@ -57,7 +57,7 @@ import {
 } from "./menus";
 import { FolderCards } from "./FolderCards";
 import { MediaViewer } from "./MediaViewer";
-import { VaultGate, VaultPasswordForm } from "./VaultGate";
+import { VaultGate, VaultPasswordForm, VaultRemoveForm } from "./VaultGate";
 import { sectionLabel } from "./sections";
 import { Sidebar } from "./Sidebar";
 import { TopBar, type NewMenuActions } from "./TopBar";
@@ -94,6 +94,8 @@ export interface DriveScreenProps {
     unlock: (password: string) => Promise<void>;
     lock: () => void;
     changePassword: (current: string, next: string) => Promise<void>;
+    /** Turns the Vault off, once it's empty. */
+    removePassword: (password: string) => Promise<void>;
     /** Encrypts files from the device into the Vault. */
     upload: (files: File[]) => Promise<void>;
     /** Encrypts drive files into the Vault, deleting the originals after. */
@@ -211,6 +213,7 @@ export function DriveScreen(props: DriveScreenProps) {
   /** Asking for the Vault password (or to set one up), then doing what needed it. */
   const [vaultPrompt, setVaultPrompt] = useState<{ then: () => void } | null>(null);
   const [changingPassword, setChangingPassword] = useState(false);
+  const [removingPassword, setRemovingPassword] = useState(false);
   const inVault = section === "vault";
   const vaultOpen = vault?.status === "unlocked";
   /** Uploads go into the Vault while it's open on screen, and nowhere while it's closed. */
@@ -1151,6 +1154,15 @@ export function DriveScreen(props: DriveScreenProps) {
                 </button>
                 <button
                   type="button"
+                  title="Remove Vault password"
+                  aria-label="Remove Vault password"
+                  onClick={() => setRemovingPassword(true)}
+                  className="grid size-11 place-items-center rounded-full text-(--cg-muted) hover:bg-(--cg-hover) hover:text-(--cg-text)"
+                >
+                  <LockKeyholeOpen className="size-[18px]" />
+                </button>
+                <button
+                  type="button"
                   onClick={vault.lock}
                   className="flex h-11 items-center gap-2 rounded-full px-4 text-sm font-semibold text-(--cg-accent-text) hover:bg-(--cg-hover)"
                 >
@@ -1328,6 +1340,16 @@ export function DriveScreen(props: DriveScreenProps) {
                   onDone={() => {
                     setChangingPassword(false);
                     setNotice({ text: "Vault password changed", error: false });
+                  }}
+                />
+              </Modal>
+              <Modal open={removingPassword} onClose={() => setRemovingPassword(false)} title="Remove Vault password">
+                <VaultRemoveForm
+                  files={items.filter((item) => item.vault).length}
+                  onRemove={vault.removePassword}
+                  onDone={() => {
+                    setRemovingPassword(false);
+                    setNotice({ text: "Vault password removed. The Vault is off.", error: false });
                   }}
                 />
               </Modal>

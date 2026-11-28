@@ -925,6 +925,30 @@ export class DriveController {
     }
   };
 
+  /**
+   * Removes the vault's password, turning the vault off. Only an empty vault:
+   * its files can't be read without the password, so they're moved out or
+   * deleted first. A new vault can be set up after. Rejects with a DriveActionError.
+   */
+  removeVaultPassword = async (password: string): Promise<void> => {
+    await this.loading;
+    const setup = this.catalog.vault;
+    if (!setup) throw new DriveActionError("There’s no vault yet.");
+    try {
+      await unlockVault(password, setup);
+    } catch (error) {
+      throw new DriveActionError(error instanceof WrongPassword ? "The password is wrong." : describeError(error));
+    }
+    const busy = [...this.state.uploads, ...this.state.downloads].some(
+      (task) => task.vault && !["done", "failed", "cancelled"].includes(task.status),
+    );
+    if (this.catalog.vaultRecords.length > 0 || busy) {
+      throw new DriveActionError("Move or delete the files in the Vault first, and let its transfers finish.");
+    }
+    await this.record([{ op: "unvault", at: this.now() }]);
+    this.lockVault();
+  };
+
   /** Encrypts files from the device straight into the vault. */
   uploadToVault = async (files: LocalFile[]): Promise<void> => {
     const vaultKey = this.requireVault();
