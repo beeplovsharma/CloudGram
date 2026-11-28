@@ -3,7 +3,7 @@ import { createMemoryStorage } from "@/adapters/memory/memoryStorage";
 import { AuthError } from "../../ports/telegramAuth";
 import type { LocalFile, StorageChannel } from "../../ports/storage";
 import { encodeEntry } from "../catalog";
-import { DriveController, partName, sliceSource, splitIntoParts } from "../controller";
+import { DriveController, partName, sliceSource, SpeedMeter, splitIntoParts } from "../controller";
 
 function localFile(name: string, size: number, type = "text/plain"): LocalFile & { reads: [number, number][] } {
   const reads: [number, number][] = [];
@@ -136,25 +136,6 @@ describe("uploading", () => {
     expect(drive.getState().uploads[0]).toMatchObject({ status: "failed", error: expect.stringContaining("empty") });
   });
 
-  it("deletes stored parts when a later part fails, and can retry", async () => {
-    const storage = createMemoryStorage({ maxPartBytes: 4 });
-    const real = storage.files.uploadPart;
-    vi.spyOn(storage.files, "uploadPart")
-      .mockImplementationOnce(real)
-      .mockRejectedValueOnce(new AuthError("network"));
-    const { drive } = setup(storage);
-    drive.upload([localFile("big.bin", 10)], "/");
-    await settled(drive);
-    expect(drive.getState().uploads[0]).toMatchObject({ status: "failed", error: "Lost the connection to Telegram." });
-    expect(storage.messages.size).toBe(0);
-    expect(drive.getState().items).toEqual([]);
-
-    drive.retry("id-1");
-    await settled(drive);
-    expect(drive.getState().uploads[0].status).toBe("done");
-    expect(drive.getState().items).toHaveLength(1);
-  });
-
   it("cancels a running upload and removes its parts", async () => {
     const storage = createMemoryStorage({ maxPartBytes: 4 });
     const { drive } = setup(storage);
@@ -167,7 +148,7 @@ describe("uploading", () => {
     drive.upload([localFile("big.bin", 10)], "/");
     await settled(drive);
     expect(drive.getState().uploads[0]).toMatchObject({ status: "cancelled", error: null });
-    expect(storage.messages.size).toBe(0);
+    await vi.waitFor(() => expect(storage.messages.size).toBe(0));
     expect(drive.getState().items).toEqual([]);
   });
 
@@ -210,5 +191,160 @@ describe("uploading", () => {
     await settled(drive);
     drive.clearFinished();
     expect(drive.getState().uploads).toEqual([]);
+  });
+});
+
+/** Resolves after the upload with `id` reaches `status`. */
+function reaches(drive: DriveController, id: string, status: string): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (drive.getState().uploads.find((t) => t.id === id)?.status === status) {
+        stop();
+        resolve();
+      }
+    };
+    const stop = drive.subscribe(check);
+    check();
+  });
+}
+
+describe("pausing and resuming", () => {
+  /** Storage whose part uploads wait until `release` is called, then pass. */
+  function gated(maxPartBytes = 4) {
+    const storage = createMemoryStorage({ maxPartBytes });
+    const real = storage.files.uploadPart;
+    const gates: (() => void)[] = [];
+    const calls: { name: string; resumeKey?: string }[] = [];
+    vi.spyOn(storage.files, "uploadPart").mockImplementation(async (part) => {
+      calls.push({ name: part.name, resumeKey: part.resumeKey });
+      await new Promise<void>((resolve, reject) => {
+        gates.push(resolve);
+        part.signal?.addEventListener("abort", () => {
+          gates.splice(gates.indexOf(resolve), 1);
+          reject(part.signal?.reason);
+        });
+      });
+      return real(part);
+    });
+    const release = async () => {
+      while (!gates.length) await new Promise((r) => setTimeout(r));
+      gates.shift()!();
+    };
+    return { storage, calls, release };
+  }
+
+  it("keeps finished parts while paused and continues from the next one", async () => {
+    const { storage, calls, release } = gated();
+    const { drive } = setup(storage);
+    drive.upload([localFile("big.bin", 10)], "/");
+    await release(); // part 1 done
+    await new Promise((r) => setTimeout(r));
+    drive.pause("id-1");
+    await new Promise((r) => setTimeout(r));
+    expect(drive.getState().uploads[0]).toMatchObject({ status: "paused", sentBytes: 4 });
+    expect(storage.messages.size).toBe(1);
+
+    drive.resume("id-1");
+    await release();
+    await release();
+    await settled(drive);
+    expect(drive.getState().uploads[0].status).toBe("done");
+    expect(calls.map((c) => c.resumeKey)).toEqual(["id-1/0", "id-1/1", "id-1/1", "id-1/2"]);
+    expect(drive.getState().items[0].parts?.map((p) => p.size)).toEqual([4, 4, 2]);
+  });
+
+  it("starts the next queued file while one is paused", async () => {
+    const { storage, calls, release } = gated(100);
+    const { drive } = setup(storage);
+    drive.upload([localFile("a", 1), localFile("b", 1)], "/");
+    await new Promise((r) => setTimeout(r));
+    drive.pause("id-1");
+    await release();
+    await reaches(drive, "id-2", "done");
+    expect(drive.getState().uploads.map((t) => t.status)).toEqual(["paused", "done"]);
+    expect(calls.map((c) => c.name)).toEqual(["a", "b"]);
+  });
+
+  it("pauses a queued file before it starts", () => {
+    const { drive } = setup();
+    drive.upload([localFile("a", 1), localFile("b", 1)], "/");
+    drive.pause("id-2");
+    expect(drive.getState().uploads[1].status).toBe("paused");
+  });
+
+  it("deletes the parts of a paused upload that is cancelled", async () => {
+    const { storage, release } = gated();
+    const { drive } = setup(storage);
+    drive.upload([localFile("big.bin", 10)], "/");
+    await release();
+    await new Promise((r) => setTimeout(r));
+    drive.pause("id-1");
+    await new Promise((r) => setTimeout(r));
+    expect(storage.messages.size).toBe(1);
+    drive.cancel("id-1");
+    await new Promise((r) => setTimeout(r));
+    expect(drive.getState().uploads[0].status).toBe("cancelled");
+    expect(storage.messages.size).toBe(0);
+  });
+
+  it("resumes a failed upload from where it stopped", async () => {
+    const storage = createMemoryStorage({ maxPartBytes: 4 });
+    const real = storage.files.uploadPart;
+    const upload = vi
+      .spyOn(storage.files, "uploadPart")
+      .mockImplementationOnce(real)
+      .mockRejectedValueOnce(new AuthError("network"));
+    const { drive } = setup(storage);
+    drive.upload([localFile("big.bin", 10)], "/");
+    await settled(drive);
+    expect(drive.getState().uploads[0]).toMatchObject({ status: "failed", sentBytes: 4 });
+    expect(storage.messages.size).toBe(1);
+
+    drive.retry("id-1");
+    await settled(drive);
+    expect(drive.getState().uploads[0].status).toBe("done");
+    expect(upload.mock.calls.map(([part]) => part.name)).toEqual(["big.bin.001", "big.bin.002", "big.bin.002", "big.bin.003"]);
+  });
+
+  it("pauses and resumes everything at once", () => {
+    const { drive } = setup();
+    drive.upload([localFile("a", 1), localFile("b", 1)], "/");
+    drive.pauseAll();
+    expect(drive.getState().uploads.map((t) => t.status)).toEqual(["paused", "paused"]);
+    drive.resumeAll();
+    expect(drive.getState().uploads.map((t) => t.status)).toEqual(["queued", "queued"]);
+  });
+});
+
+describe("SpeedMeter", () => {
+  it("needs a second of samples before giving a speed", () => {
+    const meter = new SpeedMeter();
+    meter.add(0, 0);
+    meter.add(500, 1000);
+    expect(meter.bytesPerSecond).toBeNull();
+    meter.add(1000, 2000);
+    expect(meter.bytesPerSecond).toBe(2000);
+  });
+
+  it("forgets samples older than the window", () => {
+    const meter = new SpeedMeter();
+    meter.add(0, 0);
+    meter.add(1000, 10_000); // fast at first
+    for (let t = 2000; t <= 10_000; t += 1000) meter.add(t, 10_000 + (t - 1000)); // then 1000 B/s
+    expect(meter.bytesPerSecond).toBe(1000);
+  });
+});
+
+describe("upload speed", () => {
+  it("is reported while uploading and cleared afterwards", async () => {
+    const storage = createMemoryStorage({ maxPartBytes: 4 });
+    let clock = 0;
+    const drive = new DriveController(storage, { newId: () => "id-1", now: () => (clock += 500) });
+    const speeds: (number | null)[] = [];
+    drive.subscribe(() => speeds.push(drive.getState().uploads[0]?.bytesPerSecond ?? null));
+    drive.upload([localFile("big.bin", 10)], "/");
+    await settled(drive);
+    expect(speeds.some((speed) => speed !== null && speed > 0)).toBe(true);
+    expect(drive.getState().uploads[0].bytesPerSecond).toBeNull();
   });
 });

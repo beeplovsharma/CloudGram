@@ -4,8 +4,10 @@
  *
  * An upload sends the file's bytes as one or more document messages, then
  * appends one catalog entry naming them. Until that entry exists the parts are
- * not part of the drive, so a failed or cancelled upload leaves nothing behind
- * but the parts, which are deleted.
+ * not part of the drive.
+ *
+ * Paused and failed uploads keep the parts they sent, and pick up from there.
+ * Cancelling, or clearing a failed upload from the list, deletes them.
  */
 import { AuthError } from "../ports/telegramAuth";
 import type { ByteSource, LocalFile, StorageChannel } from "../ports/storage";
@@ -13,7 +15,14 @@ import { describeError } from "../auth/messages";
 import { Catalog, encodeEntry, MAX_ENTRY_LENGTH, type AddFileEntry } from "./catalog";
 import type { DriveItem, StoredPart } from "./types";
 
-export type UploadStatus = "queued" | "uploading" | "saving" | "done" | "failed" | "cancelled";
+export type UploadStatus =
+  | "queued"
+  | "uploading"
+  | "paused"
+  | "saving"
+  | "done"
+  | "failed"
+  | "cancelled";
 
 export interface UploadTask {
   id: string;
@@ -21,6 +30,8 @@ export interface UploadTask {
   size: number;
   folder: string;
   sentBytes: number;
+  /** Recent speed while uploading, or null until there is enough to tell. */
+  bytesPerSecond: number | null;
   status: UploadStatus;
   error: string | null;
 }
@@ -35,6 +46,28 @@ export interface DriveState {
 export interface DriveOptions {
   newId?: () => string;
   now?: () => number;
+}
+
+/** Speed is averaged over this much recent time, so it doesn't jump with every part. */
+export const SPEED_WINDOW_MS = 5000;
+/** Less than this and a speed would be mostly noise. */
+const MIN_SPEED_SPAN_MS = 1000;
+
+/** Bytes per second over a sliding window of progress samples. */
+export class SpeedMeter {
+  private samples: { at: number; bytes: number }[] = [];
+
+  add(at: number, bytes: number): void {
+    this.samples.push({ at, bytes });
+    while (this.samples.length > 2 && at - this.samples[1].at >= SPEED_WINDOW_MS) this.samples.shift();
+  }
+
+  get bytesPerSecond(): number | null {
+    const first = this.samples[0];
+    const last = this.samples.at(-1);
+    if (!first || !last || last.at - first.at < MIN_SPEED_SPAN_MS) return null;
+    return ((last.bytes - first.bytes) * 1000) / (last.at - first.at);
+  }
 }
 
 const INITIAL: DriveState = { status: "loading", error: null, items: [], uploads: [] };
@@ -71,12 +104,16 @@ function describeUploadError(error: unknown): string {
 const isTerminal = (status: UploadStatus) =>
   status === "done" || status === "failed" || status === "cancelled";
 
+const sizeOf = (parts: readonly StoredPart[]) => parts.reduce((sum, part) => sum + part.size, 0);
+
 export class DriveController {
   private state = INITIAL;
   private listeners = new Set<() => void>();
   private readonly catalog = new Catalog();
   private readonly files = new Map<string, LocalFile>();
   private readonly aborts = new Map<string, AbortController>();
+  /** Parts already stored for unfinished uploads, kept to resume from. */
+  private readonly stored = new Map<string, StoredPart[]>();
   private loading: Promise<void> | null = null;
   private pumping = false;
   private readonly newId: () => string;
@@ -110,25 +147,52 @@ export class DriveController {
     const tasks = files.map((file) => {
       const id = this.newId();
       this.files.set(id, file);
-      return { id, name: file.name, size: file.size, folder, sentBytes: 0, status: "queued", error: null } as const;
+      return { id, name: file.name, size: file.size, folder, sentBytes: 0, bytesPerSecond: null, status: "queued", error: null } as const;
     });
     this.set({ uploads: [...this.state.uploads, ...tasks] });
     void this.pump();
   };
 
-  cancel = (id: string): void => {
-    const task = this.task(id);
-    if (!task || isTerminal(task.status)) return;
-    // The entry is being written; stopping now could leave it half-known.
-    if (task.status === "saving") return;
+  /** Stops an upload, keeping what was sent. The next queued file starts meanwhile. */
+  pause = (id: string): void => {
+    const status = this.task(id)?.status;
+    if (status !== "queued" && status !== "uploading") return;
+    this.update(id, { status: "paused", bytesPerSecond: null });
     this.aborts.get(id)?.abort();
-    if (task.status === "queued") this.update(id, { status: "cancelled" });
   };
 
+  /** Continues a paused upload from where it stopped, after any upload ahead of it. */
+  resume = (id: string): void => {
+    if (this.task(id)?.status !== "paused") return;
+    this.update(id, { status: "queued" });
+    void this.pump();
+  };
+
+  pauseAll = (): void => {
+    for (const task of this.state.uploads) this.pause(task.id);
+  };
+
+  resumeAll = (): void => {
+    for (const task of this.state.uploads) this.resume(task.id);
+  };
+
+  /** Stops an upload and deletes what it sent. */
+  cancel = (id: string): void => {
+    const status = this.task(id)?.status;
+    // While saving, the entry is being written; stopping could leave it half-known.
+    if (!status || status === "saving" || status === "done" || status === "cancelled") return;
+    this.update(id, { status: "cancelled", bytesPerSecond: null, error: null });
+    const running = this.aborts.get(id);
+    // A running upload deletes its parts once it has stopped.
+    if (running) running.abort();
+    else void this.discardParts(id);
+  };
+
+  /** Tries again: a failed upload resumes, a cancelled one starts over. */
   retry = (id: string): void => {
     const task = this.task(id);
     if (!task || (task.status !== "failed" && task.status !== "cancelled") || !this.files.has(id)) return;
-    this.update(id, { status: "queued", sentBytes: 0, error: null });
+    this.update(id, { status: "queued", sentBytes: sizeOf(this.stored.get(id) ?? []), error: null });
     void this.pump();
   };
 
@@ -137,12 +201,14 @@ export class DriveController {
     for (const task of this.state.uploads) this.cancel(task.id);
   };
 
-
-  /** Removes finished uploads from the list. */
+  /** Removes finished uploads from the list, deleting what failed ones sent. */
   clearFinished = (): void => {
     const kept = this.state.uploads.filter((task) => {
       const done = isTerminal(task.status);
-      if (done) this.files.delete(task.id);
+      if (done) {
+        this.files.delete(task.id);
+        void this.discardParts(task.id);
+      }
       return !done;
     });
     this.set({ uploads: kept });
@@ -185,25 +251,35 @@ export class DriveController {
 
     const abort = new AbortController();
     this.aborts.set(task.id, abort);
-    this.update(task.id, { status: "uploading", sentBytes: 0, error: null });
     const ranges = splitIntoParts(file.size, this.storage.files.maxPartBytes);
-    const parts: StoredPart[] = [];
+    const parts = this.stored.get(task.id) ?? [];
+    this.stored.set(task.id, parts);
+    let done = sizeOf(parts);
+    // Measured afresh each run: bytes sent before a pause say nothing about now.
+    const meter = new SpeedMeter();
+    const progress = (sentBytes: number) => {
+      meter.add(this.now(), sentBytes);
+      this.update(task.id, { sentBytes, bytesPerSecond: meter.bytesPerSecond });
+    };
+    this.update(task.id, { status: "uploading", sentBytes: done, bytesPerSecond: null, error: null });
     try {
-      let done = 0;
-      for (const [index, range] of ranges.entries()) {
+      for (let index = parts.length; index < ranges.length; index++) {
+        const range = ranges[index];
         abort.signal.throwIfAborted();
         const messageId = await this.storage.files.uploadPart({
           name: partName(file.name, index, ranges.length),
           type: file.type,
           source: sliceSource(file, range.offset, range.length),
+          resumeKey: `${task.id}/${index}`,
           signal: abort.signal,
           onProgress: (sent) => {
-            if (!abort.signal.aborted) this.update(task.id, { sentBytes: done + Math.min(sent, range.length) });
+            if (!abort.signal.aborted) progress(done + Math.min(sent, range.length));
           },
         });
+        // Kept even if stopped meanwhile: a resume skips it, a cancel deletes it.
         parts.push({ messageId, size: range.length });
         done += range.length;
-        this.update(task.id, { sentBytes: done });
+        if (!abort.signal.aborted) progress(done);
       }
       abort.signal.throwIfAborted();
 
@@ -219,23 +295,35 @@ export class DriveController {
       };
       const text = encodeEntry(entry);
       if (text.length > MAX_ENTRY_LENGTH) throw new UploadError("The file name is too long to store.");
-      this.update(task.id, { status: "saving" });
+      this.update(task.id, { status: "saving", bytesPerSecond: null });
       const messageId = await this.storage.log.append(text);
       this.catalog.applyLog({ messageId, text });
       this.set({ items: this.catalog.items });
       this.files.delete(task.id);
+      this.stored.delete(task.id);
       this.update(task.id, { status: "done" });
     } catch (error) {
-      const cancelled = abort.signal.aborted;
-      this.update(task.id, {
-        status: cancelled ? "cancelled" : "failed",
-        error: cancelled ? null : error instanceof UploadError ? error.message : describeUploadError(error),
-      });
-      if (parts.length) {
-        await this.storage.files.deleteMessages(parts.map((p) => p.messageId)).catch(() => {});
+      if (this.task(task.id)?.status === "cancelled") {
+        await this.discardParts(task.id);
+      } else if (!abort.signal.aborted) {
+        // The parts stay, so a retry carries on from here.
+        this.update(task.id, {
+          status: "failed",
+          bytesPerSecond: null,
+          error: error instanceof UploadError ? error.message : describeUploadError(error),
+        });
       }
+      // Otherwise it was paused, and may already have been resumed.
     } finally {
       this.aborts.delete(task.id);
+    }
+  }
+
+  private async discardParts(id: string): Promise<void> {
+    const parts = this.stored.get(id);
+    this.stored.delete(id);
+    if (parts?.length) {
+      await this.storage.files.deleteMessages(parts.map((p) => p.messageId)).catch(() => {});
     }
   }
 

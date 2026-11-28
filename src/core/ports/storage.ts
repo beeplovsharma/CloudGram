@@ -18,6 +18,11 @@ export interface PartUpload {
   name: string;
   type: string;
   source: ByteSource;
+  /**
+   * Identifies this part across attempts. Uploading the same key again, from
+   * the same source, sends only what earlier attempts did not.
+   */
+  resumeKey?: string;
   /** Called with the bytes of this part sent so far. */
   onProgress?: (sentBytes: number) => void;
   signal?: AbortSignal;

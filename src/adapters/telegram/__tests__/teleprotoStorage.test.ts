@@ -5,7 +5,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { Api, helpers, type TelegramClient } from "teleproto";
 import type { ByteSource } from "@/core/ports/storage";
-import { createTeleprotoStorage, MAX_FILE_PARTS, sentMessageId, UPLOAD_PART_BYTES } from "../teleprotoStorage";
+import {
+  createTeleprotoStorage,
+  MAX_FILE_PARTS,
+  sentMessageId,
+  UPLOAD_PART_BYTES,
+  UPLOAD_WORKERS,
+} from "../teleprotoStorage";
 
 const CHANNEL_ID = "777";
 const KB = 1024;
@@ -36,16 +42,27 @@ const sentAs = (id: number, request: any) =>
 
 function setup(invoke: (request: any) => unknown = () => true) {
   const requests: any[] = [];
+  const transfers: { kind: string; dcId: number }[] = [];
   const client = {
     invoke: vi.fn(async (request: any) => {
       requests.push(request);
       return invoke(request);
     }),
+    session: { dcId: 2 },
+    // The library's upload connections.
+    _files: {
+      run: vi.fn(async (kind: string, dcId: number, build: () => any) => {
+        transfers.push({ kind, dcId });
+        const request = build();
+        requests.push(request);
+        return invoke(request);
+      }),
+    },
     getDialogs: vi.fn(async () => [{ entity: channel() }]),
   };
   const sleep = vi.fn(async () => {});
   const storage = createTeleprotoStorage(async () => client as unknown as TelegramClient, CHANNEL_ID, { sleep });
-  return { storage, client, requests, sleep };
+  return { storage, client, requests, sleep, transfers };
 }
 
 function source(size: number): ByteSource & { reads: [number, number][] } {
@@ -110,18 +127,41 @@ describe("uploading a part", () => {
     ).rejects.toThrow();
   });
 
-  it("waits out a short rate limit and resends the part", async () => {
+  it("sends chunks over the upload connections of the home data center", async () => {
+    const { storage, client, transfers } = setup(respond);
+    await storage.files.uploadPart({ name: "a", type: "", source: source(1200 * KB) });
+    expect(transfers).toEqual(Array(3).fill({ kind: "upload", dcId: 2 }));
+    // Only the message itself goes over the main connection.
+    expect(client.invoke.mock.calls.map(([r]) => r.className)).toEqual(["messages.SendMedia"]);
+  });
+
+  it("keeps up to 8 chunks in flight", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const { storage, client } = setup(respond);
+    client._files.run.mockImplementation(async (_kind: string, _dc: number, build: () => any) => {
+      build();
+      peak = Math.max(peak, ++inFlight);
+      await new Promise((r) => setTimeout(r));
+      inFlight--;
+      return true;
+    });
+    await storage.files.uploadPart({ name: "a", type: "", source: source(20 * 1024 * KB) });
+    expect(peak).toBe(UPLOAD_WORKERS);
+  });
+
+  it("waits out a short rate limit when posting the message", async () => {
     let failed = false;
     const { storage, sleep, requests } = setup((request) => {
-      if (request instanceof Api.upload.SaveFilePart && !failed) {
+      if (request instanceof Api.messages.SendMedia && !failed) {
         failed = true;
         throw telegramError("FLOOD_WAIT_3", 3);
       }
       return respond(request);
     });
     await storage.files.uploadPart({ name: "a", type: "", source: source(10) });
-    expect(sleep).toHaveBeenCalledWith(4000, expect.anything());
-    expect(requests.filter((r) => r instanceof Api.upload.SaveFilePart)).toHaveLength(2);
+    expect(sleep).toHaveBeenCalledWith(4000, undefined);
+    expect(requests.filter((r) => r instanceof Api.messages.SendMedia)).toHaveLength(2);
   });
 
   it("reports a long rate limit instead of waiting", async () => {
@@ -146,6 +186,56 @@ describe("uploading a part", () => {
     ).rejects.toThrow("cancelled");
     expect(requests.filter((r) => r instanceof Api.upload.SaveFilePart).length).toBeLessThan(10);
     expect(requests.some((r) => r instanceof Api.messages.SendMedia)).toBe(false);
+  });
+});
+
+describe("resuming a part", () => {
+  it("sends only the chunks an earlier attempt did not, with the same file id", async () => {
+    const abort = new AbortController();
+    const { storage, requests } = setup((request) => {
+      if (request instanceof Api.upload.SaveBigFilePart && request.filePart === 10) {
+        abort.abort(new Error("paused"));
+      }
+      return respond(request);
+    });
+    const file = source(11 * 1024 * KB);
+    await expect(
+      storage.files.uploadPart({ name: "big", type: "", source: file, resumeKey: "k", signal: abort.signal })
+    ).rejects.toThrow("paused");
+    const first = requests.filter((r) => r instanceof Api.upload.SaveBigFilePart);
+    const firstIds = new Set(first.map((r) => r.filePart));
+
+    const progress: number[] = [];
+    requests.length = 0;
+    await storage.files.uploadPart({ name: "big", type: "", source: file, resumeKey: "k", onProgress: (s) => progress.push(s) });
+    const second = requests.filter((r) => r instanceof Api.upload.SaveBigFilePart);
+    expect(new Set(second.map((r) => String(r.fileId)))).toEqual(new Set([String(first[0].fileId)]));
+    // Chunks Telegram confirmed are not sent again; together they make the whole part.
+    const missing = Array.from({ length: 22 }, (_, i) => i).filter((i) => !firstIds.has(i));
+    expect(second.map((r) => r.filePart).sort((a, b) => a - b)).toEqual(missing);
+    expect(missing.length).toBeGreaterThan(0);
+    expect(progress[0]).toBeGreaterThan(0);
+    expect(progress.at(-1)).toBe(11 * 1024 * KB);
+  });
+
+  it("starts over when the same key comes with a different size", async () => {
+    const { storage, requests } = setup(respond);
+    await storage.files.uploadPart({ name: "a", type: "", source: source(10), resumeKey: "k" });
+    await storage.files.uploadPart({ name: "a", type: "", source: source(20), resumeKey: "k" });
+    const parts = requests.filter((r) => r instanceof Api.upload.SaveFilePart);
+    expect(parts).toHaveLength(2);
+    expect(String(parts[0].fileId)).not.toBe(String(parts[1].fileId));
+  });
+
+  it("resends every chunk once if Telegram dropped them", async () => {
+    let sends = 0;
+    const { storage, requests } = setup((request) => {
+      if (request instanceof Api.messages.SendMedia && sends++ === 0) throw telegramError("FILE_PART_1_MISSING");
+      return respond(request);
+    });
+    expect(await storage.files.uploadPart({ name: "a", type: "", source: source(1200 * KB) })).toBe(41);
+    expect(requests.filter((r) => r instanceof Api.upload.SaveFilePart)).toHaveLength(6);
+    expect(requests.filter((r) => r instanceof Api.messages.SendMedia)).toHaveLength(2);
   });
 });
 

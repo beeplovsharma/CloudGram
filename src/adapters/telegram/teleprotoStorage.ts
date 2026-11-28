@@ -1,10 +1,16 @@
 /**
  * The storage channel over a signed-in teleproto client.
  *
- * Uploads send file parts directly with upload.saveFilePart and
- * upload.saveBigFilePart, reading each 512 KB part from the source when it is
- * sent. The library's own uploadFile reads a browser File into memory whole,
- * which fails for files of several gigabytes.
+ * Uploads send file chunks with upload.saveFilePart and upload.saveBigFilePart,
+ * reading each 512 KB chunk from the source only when it is sent. The library's
+ * own uploadFile reads a browser File into memory whole, which fails for files
+ * of several gigabytes.
+ *
+ * Chunks go through the library's transfer layer (`client._files`), not
+ * `client.invoke`. It spreads them over 4 to 8 dedicated upload connections
+ * and handles rate limits and reconnects. Over the main connection, uploads
+ * crawl and get in the way of other requests. `_files` is not documented API;
+ * teleproto is pinned to an exact version for this reason.
  */
 import { Api, helpers, type TelegramClient } from "teleproto";
 import type { ChannelLog, LogEntry } from "@/core/ports/channelLog";
@@ -19,8 +25,8 @@ export const MAX_FILE_PARTS = 4000;
 /** Larger files must be sent with saveBigFilePart. */
 const MAX_PART_BYTES = UPLOAD_PART_BYTES * MAX_FILE_PARTS;
 const BIG_FILE_BYTES = 10 * 1024 * 1024;
-/** Parts in flight at once. */
-const UPLOAD_WORKERS = 4;
+/** Chunks in flight at once: 4 MB, as the library's own uploader uses. */
+export const UPLOAD_WORKERS = 8;
 const HISTORY_PAGE = 100;
 const MAX_ATTEMPTS = 5;
 /** Longer waits are reported instead of slept through. */
@@ -63,6 +69,8 @@ export function createTeleprotoStorage(
   { sleep = defaultSleep }: StorageOptions = {}
 ): StorageChannel {
   let channel: Promise<Api.Channel> | null = null;
+  /** Chunks confirmed by Telegram for parts not posted yet, by resume key. */
+  const resumable = new Map<string, { fileId: ReturnType<typeof helpers.generateRandomLong>; size: number; saved: Set<number> }>();
 
   /** The storage channel's entity, which carries the access hash requests need. */
   function storageChannel(): Promise<Api.Channel> {
@@ -160,79 +168,115 @@ export function createTeleprotoStorage(
   const files: FileStore = {
     maxPartBytes: MAX_PART_BYTES,
 
-    async uploadPart({ name, type, source, onProgress, signal }: PartUpload) {
+    async uploadPart({ name, type, source, resumeKey, onProgress, signal }: PartUpload) {
       if (source.size <= 0 || source.size > MAX_PART_BYTES) {
         throw new AuthError("unknown", undefined, `part of ${source.size} bytes`);
       }
       const client = await connected();
       const target = await peer();
-      const fileId = helpers.generateRandomLong(true);
       const total = Math.ceil(source.size / UPLOAD_PART_BYTES);
       const big = source.size > BIG_FILE_BYTES;
+      const chunkSize = (chunk: number) => Math.min(UPLOAD_PART_BYTES, source.size - chunk * UPLOAD_PART_BYTES);
 
-      // Stops the other workers once one fails or the user cancels.
-      const stop = new AbortController();
-      const onAbort = () => stop.abort(signal?.reason);
-      signal?.addEventListener("abort", onAbort, { once: true });
-      let next = 0;
-      let sent = 0;
-      const worker = async () => {
-        while (next < total) {
-          stop.signal.throwIfAborted();
-          const part = next++;
-          const offset = part * UPLOAD_PART_BYTES;
-          const bytes = helpers.asBuffer(await source.read(offset, Math.min(UPLOAD_PART_BYTES, source.size - offset)));
-          const saved = await call(
-            () =>
-              client.invoke(
-                big
-                  ? new Api.upload.SaveBigFilePart({ fileId, filePart: part, fileTotalParts: total, bytes })
-                  : new Api.upload.SaveFilePart({ fileId, filePart: part, bytes })
-              ),
-            { repeatable: true, signal: stop.signal }
+      // Telegram keeps saved chunks for a while, so a resumed upload reuses the
+      // file id and sends only the chunks it has not confirmed.
+      const earlier = resumeKey ? resumable.get(resumeKey) : undefined;
+      const upload = earlier?.size === source.size
+        ? earlier
+        : { fileId: helpers.generateRandomLong(true), size: source.size, saved: new Set<number>() };
+      if (resumeKey) resumable.set(resumeKey, upload);
+
+      /** Sends every chunk Telegram has not confirmed, four at a time. */
+      const sendChunks = async () => {
+        const pending = Array.from({ length: total }, (_, chunk) => chunk).filter((c) => !upload.saved.has(c));
+        let sent = [...upload.saved].reduce((sum, chunk) => sum + chunkSize(chunk), 0);
+        onProgress?.(sent);
+        // Stops the other workers once one fails or the user stops the upload.
+        const stop = new AbortController();
+        const onAbort = () => stop.abort(signal?.reason);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        let next = 0;
+        const worker = async () => {
+          while (next < pending.length) {
+            stop.signal.throwIfAborted();
+            const chunk = pending[next++];
+            const offset = chunk * UPLOAD_PART_BYTES;
+            const bytes = helpers.asBuffer(await source.read(offset, chunkSize(chunk)));
+            let ok: boolean;
+            try {
+              // Retries, rate limits and reconnects are handled in here.
+              ok = await client._files.run(
+                "upload",
+                client.session.dcId,
+                () =>
+                  big
+                    ? new Api.upload.SaveBigFilePart({ fileId: upload.fileId, filePart: chunk, fileTotalParts: total, bytes })
+                    : new Api.upload.SaveFilePart({ fileId: upload.fileId, filePart: chunk, bytes }),
+                stop.signal
+              );
+            } catch (error) {
+              throw stop.signal.aborted ? stop.signal.reason : toAuthError(error);
+            }
+            if (!ok) throw new AuthError("unknown", undefined, `chunk ${chunk} was not saved`);
+            upload.saved.add(chunk);
+            sent += bytes.length;
+            onProgress?.(sent);
+          }
+        };
+        try {
+          await Promise.all(
+            Array.from({ length: Math.min(UPLOAD_WORKERS, pending.length) }, () =>
+              worker().catch((error) => {
+                stop.abort(error);
+                throw error;
+              })
+            )
           );
-          if (!saved) throw new AuthError("unknown", undefined, `part ${part} was not saved`);
-          sent += bytes.length;
-          onProgress?.(sent);
+        } catch (error) {
+          throw signal?.aborted ? signal.reason : error;
+        } finally {
+          signal?.removeEventListener("abort", onAbort);
         }
+        signal?.throwIfAborted();
       };
-      try {
-        await Promise.all(
-          Array.from({ length: Math.min(UPLOAD_WORKERS, total) }, () =>
-            worker().catch((error) => {
-              stop.abort(error);
-              throw error;
+
+      const post = async () => {
+        const file = big
+          ? new Api.InputFileBig({ id: upload.fileId, parts: total, name })
+          : new Api.InputFile({ id: upload.fileId, parts: total, name, md5Checksum: "" });
+        const randomId = helpers.generateRandomLong(true);
+        const result = await call(() =>
+          client.invoke(
+            new Api.messages.SendMedia({
+              peer: target,
+              media: new Api.InputMediaUploadedDocument({
+                file,
+                forceFile: true,
+                mimeType: type || "application/octet-stream",
+                attributes: [new Api.DocumentAttributeFilename({ fileName: name })],
+              }),
+              message: "",
+              randomId,
+              silent: true,
             })
           )
         );
-      } catch (error) {
-        throw signal?.aborted ? signal.reason : error;
-      } finally {
-        signal?.removeEventListener("abort", onAbort);
-      }
+        return sentMessageId(result, randomId);
+      };
 
-      signal?.throwIfAborted();
-      const file = big
-        ? new Api.InputFileBig({ id: fileId, parts: total, name })
-        : new Api.InputFile({ id: fileId, parts: total, name, md5Checksum: "" });
-      const randomId = helpers.generateRandomLong(true);
-      const result = await call(() =>
-        client.invoke(
-          new Api.messages.SendMedia({
-            peer: target,
-            media: new Api.InputMediaUploadedDocument({
-              file,
-              forceFile: true,
-              mimeType: type || "application/octet-stream",
-              attributes: [new Api.DocumentAttributeFilename({ fileName: name })],
-            }),
-            message: "",
-            randomId,
-            silent: true,
-          })
-        )
-      );
-      return sentMessageId(result, randomId);
+      await sendChunks();
+      let messageId: number;
+      try {
+        messageId = await post();
+      } catch (error) {
+        // After a long pause Telegram may have dropped saved chunks: send them all again, once.
+        if (!/^FILE_PART_\d+_MISSING$/.test((error as Error).message)) throw error;
+        upload.saved.clear();
+        await sendChunks();
+        messageId = await post();
+      }
+      if (resumeKey) resumable.delete(resumeKey);
+      return messageId;
     },
 
     async deleteMessages(messageIds) {

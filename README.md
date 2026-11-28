@@ -47,10 +47,19 @@ account sees the same drive.
   sent are deleted (`src/core/drive/controller.ts`).
 - **Large files:** an account without Premium can send 2000 MB per message
   (4000 parts of 512 KB). Larger files are split into `name.001`, `name.002`,
-  and so on. Parts are read from disk one at a time, four in flight, so memory
+  and so on. Chunks are read from disk only when sent, 8 in flight over the library's dedicated upload connections, so memory
   use stays flat. The library's own `uploadFile` would read a browser file
   into memory whole (`src/adapters/telegram/teleprotoStorage.ts`).
-- Uploads run one file at a time. Short Telegram rate limits (up to 60 s) are
+- **Pause and resume:** pausing keeps every part already stored and, within
+  the current part, every 512 KB chunk Telegram confirmed. Resuming sends only
+  the rest. If Telegram has dropped stored chunks after a long pause
+  (`FILE_PART_n_MISSING`), the part is sent again once. A failed upload
+  resumes the same way when retried. Cancelling, or clearing a failed upload
+  from the list, deletes what it stored. Paused uploads are lost when the tab
+  closes.
+- Each upload shows its speed (averaged over the last 5 s) and time left; the
+  panel header shows the total.
+- Uploads run one file at a time; pausing one starts the next. Short Telegram rate limits (up to 60 s) are
   waited out; longer ones fail the upload, and it can be retried. Closing the
   tab mid-upload asks for confirmation.
 - Demo mode keeps uploads in memory until the page reloads.

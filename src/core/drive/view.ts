@@ -126,3 +126,20 @@ export function extensionBadge(name: string): string {
   const extension = name.slice(dot + 1).toLowerCase();
   return BADGE_ALIASES[extension] ?? extension.slice(0, 4).toUpperCase();
 }
+
+/** "2.4 MB/s". */
+export function formatSpeed(bytesPerSecond: number): string {
+  return `${formatSize(bytesPerSecond)}/s`;
+}
+
+/** Time left at the current speed: "12 s left", "4 min left", "1 h 5 min left". */
+export function formatTimeLeft(remainingBytes: number, bytesPerSecond: number): string | null {
+  if (bytesPerSecond <= 0 || !Number.isFinite(bytesPerSecond)) return null;
+  const seconds = Math.ceil(Math.max(0, remainingBytes) / bytesPerSecond);
+  if (seconds < 60) return `${seconds} s left`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `${minutes} min left`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} h ${rest} min left` : `${hours} h left`;
+}

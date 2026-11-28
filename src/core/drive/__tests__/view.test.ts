@@ -7,8 +7,7 @@ import {
   formatSize,
   listFiles,
   RECENT_LIMIT,
-  totalBytes,
-} from "../view";
+  totalBytes, formatSpeed, formatTimeLeft } from "../view";
 
 const item = (id: string, over: Partial<DriveItem> = {}): DriveItem => ({
   id,
@@ -116,5 +115,19 @@ describe("formatting", () => {
 
   it("adds up everything stored", () => {
     expect(totalBytes([item("a"), item("b", { trashed: true })])).toBe(20);
+  });
+});
+
+describe("formatSpeed and formatTimeLeft", () => {
+  it("shows speed as size per second", () => {
+    expect(formatSpeed(2.4 * 1024 * 1024)).toBe("2.4 MB/s");
+  });
+
+  it("estimates the time left at the current speed", () => {
+    expect(formatTimeLeft(10_000, 1000)).toBe("10 s left");
+    expect(formatTimeLeft(240_000, 1000)).toBe("4 min left");
+    expect(formatTimeLeft(3_900_000, 1000)).toBe("1 h 5 min left");
+    expect(formatTimeLeft(7_200_000, 1000)).toBe("2 h left");
+    expect(formatTimeLeft(100, 0)).toBeNull();
   });
 });

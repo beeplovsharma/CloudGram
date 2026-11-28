@@ -23,8 +23,8 @@ function Drive({ preferences }: { preferences: Preferences }) {
     void drive.load();
     return drive.cancelAll;
   }, [drive]);
-  // Closing the tab would stop uploads part way.
-  const uploading = state.uploads.some((t) => t.status === "queued" || t.status === "uploading" || t.status === "saving");
+  // Closing the tab would stop uploads part way, and paused ones can't resume after it.
+  const uploading = state.uploads.some((t) => ["queued", "uploading", "saving", "paused"].includes(t.status));
   useEffect(() => {
     if (!uploading) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -53,7 +53,15 @@ function Drive({ preferences }: { preferences: Preferences }) {
       }}
       onUpload={(files, folder) => drive.upload(files.map(fromBrowserFile), folder)}
       uploads={state.uploads}
-      uploadActions={{ onCancel: drive.cancel, onRetry: drive.retry, onClearFinished: drive.clearFinished }}
+      uploadActions={{
+        onPause: drive.pause,
+        onResume: drive.resume,
+        onCancel: drive.cancel,
+        onRetry: drive.retry,
+        onPauseAll: drive.pauseAll,
+        onResumeAll: drive.resumeAll,
+        onClearFinished: drive.clearFinished,
+      }}
       loadState={loadState}
       theme={preferences.theme}
       onThemeChange={preferences.setTheme}
