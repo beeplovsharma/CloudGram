@@ -12,7 +12,7 @@
  *   cloudgram/1 {"op":"mvdir","path":"/Work/New","to":"/Archive/Old","at":…}
  *   cloudgram/1 {"op":"rmdir","path":"/Work/Old","at":…}
  *   cloudgram/1 {"op":"trash","ids":["…","…"],"at":…} and likewise restore,
- *               archive, unarchive and delete
+ *               archive, unarchive, star, unstar and delete
  *
  * mvdir renames or moves a folder with everything in it, in one entry.
  * A copy names the same messages as its source, so nothing is uploaded again.
@@ -87,7 +87,7 @@ export interface RemoveFolderEntry {
   at: number;
 }
 
-export type BulkOp = "trash" | "restore" | "archive" | "unarchive" | "delete";
+export type BulkOp = "trash" | "restore" | "archive" | "unarchive" | "star" | "unstar" | "delete";
 
 /** Changes several files at once. */
 export interface BulkEntry {
@@ -96,7 +96,7 @@ export interface BulkEntry {
   at: number;
 }
 
-const BULK_OPS: readonly string[] = ["trash", "restore", "archive", "unarchive", "delete"];
+const BULK_OPS: readonly string[] = ["trash", "restore", "archive", "unarchive", "star", "unstar", "delete"];
 /** Files named in one bulk entry, which keeps it well inside a message. */
 export const MAX_BULK_IDS = 60;
 
@@ -288,6 +288,14 @@ export class Catalog {
           break;
         case "unarchive": {
           const { archived: _archived, ...rest } = item;
+          this.byId.set(id, rest);
+          break;
+        }
+        case "star":
+          this.byId.set(id, { ...item, starred: true });
+          break;
+        case "unstar": {
+          const { starred: _starred, ...rest } = item;
           this.byId.set(id, rest);
           break;
         }

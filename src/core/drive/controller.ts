@@ -628,6 +628,11 @@ export class DriveController {
 
   unarchive = (ids: string[]): Promise<void> => this.bulk("unarchive", ids, (item) => Boolean(item.archived));
 
+  /** Marks files to find again under Starred. Rejects with a DriveActionError. */
+  star = (ids: string[]): Promise<void> => this.bulk("star", ids, (item) => !item.starred);
+
+  unstar = (ids: string[]): Promise<void> => this.bulk("unstar", ids, (item) => Boolean(item.starred));
+
   /**
    * Removes files for good. Their messages are deleted too, except those a
    * copy still uses. Rejects with a DriveActionError.

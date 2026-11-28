@@ -61,6 +61,10 @@ account sees the same drive.
   still listed would be broken, while unlisted messages only waste space.
   Trashing, restoring and archiving can be undone from the notice that
   follows; deleting forever asks first.
+- **Starred:** Add to Starred (from a file's menu or a selection) records a
+  `star` entry, Remove a `unstar`, batched like trash; starred files show a
+  gold star and are listed under Starred. Copies start unstarred, and starring
+  can be undone from the notice.
 - **Folders** are paths, not stored objects, so trashing or archiving one
   acts on every file in it, at any depth, then removes the folder with an
   `rmdir` entry (which forgets folders made with New folder). Restoring the
@@ -189,8 +193,8 @@ adapter.
 1. Resuming downloads, and downloading a whole folder.
 2. Catalog snapshots, so startup doesn't replay the whole log. Today it pages
    through the channel's full history, file messages included.
-3. More catalog operations: star; a trashed folder shown as one item in the
-   Trash rather than as its files.
+3. A trashed folder shown as one item in the Trash rather than as its files;
+   starring folders.
 4. Picking up changes from other devices without a reload.
 
 ## Reference

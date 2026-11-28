@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactElement } from "react";
 import type { DriveItem } from "@/core/drive/types";
+import { Star } from "lucide-react";
 import { extensionBadge, formatModified, formatSize, hasPreview } from "@/core/drive/view";
 
 interface FileListProps {
@@ -26,6 +27,11 @@ export interface PickKeys {
   range: boolean;
   /** A tap with a finger, where a selection grows tap by tap. */
   touch: boolean;
+}
+
+/** A starred file's mark, beside its name. */
+function StarMark() {
+  return <Star aria-label="Starred" className="size-3.5 shrink-0 fill-current text-amber-400" />;
 }
 
 const nothingSelected: ReadonlySet<string> = new Set();
@@ -162,7 +168,10 @@ export function FileTable(props: FileListProps) {
           <span role="cell" className="flex min-w-0 items-center gap-3 pr-3">
             <Preview file={file} load={thumbnail} className="h-9 w-11 rounded-xl" />
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold" title={file.name}>{file.name}</span>
+              <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold" title={file.name}>
+                <span className="truncate">{file.name}</span>
+                {file.starred && <StarMark />}
+              </span>
               {/* Phones drop the columns; the details go under the name. */}
               <span className="block truncate text-xs text-(--cg-muted) md:hidden">
                 {[formatSize(file.size), formatModified(file.modifiedAt, now), file.owner].filter(Boolean).join(" · ")}
@@ -192,8 +201,9 @@ export function FileGrid(props: FileListProps) {
       {files.map((file) => wrap(file,
         <li key={file.id} {...itemProps(file)} {...interactive(file, props)} role={props.onPick ? "option" : undefined} className={`cg-panel cg-tile cg-glass-hover min-w-0 rounded-[26px] p-3 select-none`}>
           <Preview file={file} load={thumbnail} className="h-24 w-full rounded-[18px] bg-(--cg-field)" />
-          <p className="mt-2.5 truncate px-1.5 text-sm font-semibold" title={file.name}>
-            {file.name}
+          <p className="mt-2.5 flex min-w-0 items-center gap-1.5 px-1.5 text-sm font-semibold" title={file.name}>
+            <span className="truncate">{file.name}</span>
+            {file.starred && <StarMark />}
           </p>
           <p className={`${META} px-1.5 pb-0.5`}>
             {formatSize(file.size)} · {formatModified(file.modifiedAt, now)}

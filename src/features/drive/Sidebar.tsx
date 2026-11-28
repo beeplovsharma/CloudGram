@@ -94,8 +94,8 @@ export function Sidebar(props: SidebarProps) {
           list.current = node;
           hover.ref(node);
         }}
-        // Still scrolls on short screens, without a scrollbar.
-        className="relative mt-[21px] min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        // Still scrolls on short screens, without a scrollbar; the faded edge says there's more.
+        className="relative mt-[21px] min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)] [&::-webkit-scrollbar]:hidden"
       >
         {hover.pill}
         {/* The active item's background, gliding between items. */}

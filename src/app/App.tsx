@@ -125,6 +125,8 @@ function Drive({ preferences }: { preferences: Preferences }) {
         onRestore: drive.restore,
         onArchive: drive.archive,
         onUnarchive: drive.unarchive,
+        onStar: drive.star,
+        onUnstar: drive.unstar,
         onDeleteForever: drive.deleteForever,
         onEmptyTrash: drive.emptyTrash,
         onTrashFolder: drive.trashFolder,

@@ -1004,3 +1004,27 @@ describe("pausing downloads", () => {
     expect(drive.getState().downloads[0].status).toBe("cancelled");
   });
 });
+
+describe("starring", () => {
+  it("stars and unstars, lists starred files, and copies don't inherit the star", async () => {
+    const storage = createMemoryStorage();
+    const { drive } = setup(storage);
+    await drive.load();
+    drive.upload([localFile("a.txt", 5), localFile("b.txt", 5)], "/");
+    await settled(drive);
+    const [a, b] = drive.getState().items;
+    await drive.star([a.id, b.id]);
+    expect(listFiles(drive.getState().items, { section: "starred", folder: "/", query: "" })).toHaveLength(2);
+
+    const before = storage.messages.size;
+    await drive.star([a.id]);
+    expect(storage.messages.size).toBe(before);
+
+    await drive.copy([a.id], "/Copies");
+    const copy = drive.getState().items.find((item) => item.folderPath === "/Copies")!;
+    expect(copy.starred).toBeUndefined();
+
+    await drive.unstar([b.id]);
+    expect(listFiles(drive.getState().items, { section: "starred", folder: "/", query: "" }).map((i) => i.name)).toEqual(["a.txt"]);
+  });
+});

@@ -243,3 +243,16 @@ describe("rmdir", () => {
     expect(catalog.folders).toEqual(["/AB"]);
   });
 });
+
+describe("star entries", () => {
+  it("round-trip and replay", () => {
+    const star: CatalogEntry = { op: "star", ids: ["a"], at: 2 };
+    expect(decodeEntry(encodeEntry(star))).toEqual(star);
+    const catalog = new Catalog();
+    catalog.applyLog({ messageId: 1, text: encodeEntry({ op: "add", id: "a", name: "a", size: 1, type: "", folder: "/", at: 1, parts: [{ messageId: 1, size: 1 }] }) });
+    catalog.applyLog({ messageId: 2, text: encodeEntry(star) });
+    expect(catalog.items[0].starred).toBe(true);
+    catalog.applyLog({ messageId: 3, text: encodeEntry({ op: "unstar", ids: ["a"], at: 3 }) });
+    expect(catalog.items[0].starred).toBeUndefined();
+  });
+});

@@ -16,6 +16,8 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Star,
+  StarOff,
   Trash2,
   Upload,
   X,
@@ -111,6 +113,8 @@ export interface DriveScreenProps {
     onRestore: (ids: string[]) => Promise<void>;
     onArchive: (ids: string[]) => Promise<void>;
     onUnarchive: (ids: string[]) => Promise<void>;
+    onStar: (ids: string[]) => Promise<void>;
+    onUnstar: (ids: string[]) => Promise<void>;
     /** Removes files for good, with their stored messages. */
     onDeleteForever: (ids: string[]) => Promise<void>;
     onEmptyTrash: () => Promise<void>;
@@ -371,6 +375,30 @@ export function DriveScreen(props: DriveScreenProps) {
     return entries;
   };
 
+  /** Add to Starred, or Remove when every file chosen is starred already. */
+  const starEntry = (chosen: DriveItem[]): MenuEntry => {
+    const ids = chosen.map((file) => file.id);
+    const what = chosen.length === 1 ? `“${chosen[0].name}”` : `${chosen.length} files`;
+    const starred = chosen.every((file) => file.starred);
+    return starred
+      ? {
+          label: "Remove from Starred",
+          icon: <StarOff className="size-4" />,
+          onSelect: () => {
+            clearSelection();
+            void report(fileActions!.onUnstar(ids), `Removed ${what} from Starred`, () => fileActions!.onStar(ids));
+          },
+        }
+      : {
+          label: "Add to Starred",
+          icon: <Star className="size-4" />,
+          onSelect: () => {
+            clearSelection();
+            void report(fileActions!.onStar(ids), `Starred ${what}`, () => fileActions!.onUnstar(ids));
+          },
+        };
+  };
+
   /** What can be done to several files at once: the selection bar and its right-click menu. */
   const bulkEntries = (chosen: DriveItem[]): MenuEntry[] => {
     const ids = chosen.map((file) => file.id);
@@ -446,6 +474,7 @@ export function DriveScreen(props: DriveScreenProps) {
           },
         }),
     });
+    entries.push(starEntry(chosen));
     entries.push(
       chosen.every((file) => file.archived)
         ? {
@@ -622,6 +651,7 @@ export function DriveScreen(props: DriveScreenProps) {
       ...open,
       download,
       ...share,
+      starEntry([file]),
       null,
       {
         label: "Rename",
@@ -850,7 +880,7 @@ export function DriveScreen(props: DriveScreenProps) {
         : section === "archive"
         ? "No archived files. Archive files to keep them out of the way without deleting them."
         : section === "starred"
-          ? "No starred files."
+          ? "No starred files yet. Right-click a file, or long-press it on a phone, and choose Add to Starred."
           : onUpload
           ? "No files here yet. Drop files here, or choose New > Upload files."
           : "No files here yet.";
