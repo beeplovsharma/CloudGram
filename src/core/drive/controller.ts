@@ -52,7 +52,7 @@ export interface UploadTask {
   error: string | null;
 }
 
-export type DownloadStatus = "queued" | "downloading" | "done" | "failed" | "cancelled";
+export type DownloadStatus = "queued" | "downloading" | "paused" | "done" | "failed" | "cancelled";
 
 export interface DownloadTask {
   id: string;
@@ -214,6 +214,11 @@ export class DriveController {
   private readonly files = new Map<string, LocalFile>();
   private readonly aborts = new Map<string, AbortController>();
   private readonly downloadAborts = new Map<string, AbortController>();
+  /**
+   * Unfinished downloads: the file being written and how far it got. A paused
+   * one keeps its file open and carries on from there.
+   */
+  private readonly downloadJobs = new Map<string, DownloadJob>();
   /** Previews by the message holding a file's first part; stored files never change. */
   private readonly thumbnails = new Map<number, Promise<Uint8Array | null>>();
   /** Parts already stored for unfinished uploads, kept to resume from. */
@@ -284,12 +289,15 @@ export class DriveController {
     void this.pump();
   };
 
+  /** Pauses every upload and download. */
   pauseAll = (): void => {
     for (const task of this.state.uploads) this.pause(task.id);
+    for (const task of this.state.downloads) this.pauseDownload(task.id);
   };
 
   resumeAll = (): void => {
     for (const task of this.state.uploads) this.resume(task.id);
+    for (const task of this.state.downloads) this.resumeDownload(task.id);
   };
 
   /** Stops an upload and deletes what it sent. */
@@ -411,7 +419,8 @@ export class DriveController {
     if (reason) throw new DriveActionError(reason);
     const task = this.newDownloadTask(item, "downloading");
     this.set({ downloads: [...this.state.downloads, task] });
-    void this.downloadOne(task.id, item);
+    this.downloadJobs.set(task.id, { item, sink: null, received: 0 });
+    void this.downloadOne(task.id);
   };
 
   /**
@@ -436,12 +445,20 @@ export class DriveController {
     const names = new UniqueNames();
     const queued = ready.map((item) => ({ item, name: names.take(item.name), task: this.newDownloadTask(item, "queued") }));
     this.set({ downloads: [...this.state.downloads, ...queued.map((q) => q.task)] });
+    const target = folder;
     for (const { item, name, task } of queued) {
-      // Cancelled while it waited.
+      this.downloadJobs.set(task.id, {
+        item,
+        sink: null,
+        received: 0,
+        create: target ? () => target.create(name, item.size, item.type ?? "") : undefined,
+      });
+    }
+    for (const { task } of queued) {
+      // Cancelled or paused while it waited; a paused one runs when resumed.
       if (this.downloadTask(task.id)?.status !== "queued") continue;
       this.updateDownload(task.id, { status: "downloading" });
-      const target = folder;
-      await this.downloadOne(task.id, item, target ? () => target.create(name, item.size, item.type ?? "") : undefined);
+      await this.downloadOne(task.id);
     }
   };
 
@@ -458,13 +475,42 @@ export class DriveController {
     };
   }
 
-  /** Stops a download, or a queued one, and discards what was written. */
-  cancelDownload = (id: string): void => {
+  /** Stops a download, keeping what was written; resuming carries on from there. */
+  pauseDownload = (id: string): void => {
     const status = this.downloadTask(id)?.status;
     if (status !== "downloading" && status !== "queued") return;
-    this.updateDownload(id, { status: "cancelled", bytesPerSecond: null });
+    this.updateDownload(id, { status: "paused", bytesPerSecond: null });
     this.downloadAborts.get(id)?.abort();
   };
+
+  /** Carries on with a paused download from the byte it stopped at. */
+  resumeDownload = (id: string): void => {
+    if (this.downloadTask(id)?.status !== "paused" || !this.downloadJobs.has(id)) return;
+    // Still stopping: it picks up the new status once it has.
+    if (this.downloadAborts.has(id)) {
+      this.updateDownload(id, { status: "downloading" });
+      return;
+    }
+    this.updateDownload(id, { status: "downloading", error: null });
+    void this.downloadOne(id);
+  };
+
+  /** Stops a download, running, queued or paused, and discards what was written. */
+  cancelDownload = (id: string): void => {
+    const status = this.downloadTask(id)?.status;
+    if (status !== "downloading" && status !== "queued" && status !== "paused") return;
+    this.updateDownload(id, { status: "cancelled", bytesPerSecond: null });
+    const running = this.downloadAborts.get(id);
+    // A running one discards its file once it has stopped.
+    if (running) running.abort();
+    else void this.discardDownload(id);
+  };
+
+  private async discardDownload(id: string): Promise<void> {
+    const job = this.downloadJobs.get(id);
+    this.downloadJobs.delete(id);
+    await job?.sink?.abort();
+  }
 
   /** Starts a failed or cancelled download again, from the start. Call it from a click. */
   retryDownload = (id: string): void => {
@@ -473,49 +519,62 @@ export class DriveController {
     const item = this.state.items.find((candidate) => candidate.id === task.fileId);
     if (!item) return this.updateDownload(id, { status: "failed", error: "That file is no longer in the drive." });
     this.updateDownload(id, { status: "downloading", name: item.name, receivedBytes: 0, bytesPerSecond: null, error: null });
-    void this.downloadOne(id, item);
+    this.downloadJobs.set(id, { item, sink: null, received: 0 });
+    void this.downloadOne(id);
   };
 
-  /** Writes `item` to a new file: from `create`, or else the saver's own. */
-  private async downloadOne(id: string, item: DriveItem, create?: () => Promise<FileSink>): Promise<void> {
+  /**
+   * Writes a download's file, from where it last stopped. The file is created
+   * on the first run: from the job's `create`, or else the saver's own.
+   */
+  private async downloadOne(id: string): Promise<void> {
+    const job = this.downloadJobs.get(id);
+    if (!job) return;
+    const { item } = job;
     const abort = new AbortController();
     this.downloadAborts.set(id, abort);
-    let sink: FileSink | null = null;
     try {
       // First, while the click that started it still counts.
-      sink = await (create ? create() : this.saver!.create(item.name, item.size, item.type ?? ""));
+      job.sink ??= await (job.create ? job.create() : this.saver!.create(item.name, item.size, item.type ?? ""));
+      // Measured afresh each run: time spent paused says nothing about speed.
       const meter = new SpeedMeter();
-      let received = 0;
-      meter.add(this.now(), 0);
-      for (const part of item.parts!) {
-        let partBytes = 0;
-        for await (const chunk of this.storage.files.downloadPart(part.messageId, abort.signal)) {
-          abort.signal.throwIfAborted();
-          await sink.write(chunk);
-          partBytes += chunk.length;
-          received += chunk.length;
-          meter.add(this.now(), received);
-          this.updateDownload(id, { receivedBytes: received, bytesPerSecond: meter.bytesPerSecond });
-        }
-        if (partBytes !== part.size) throw new DownloadError("Telegram returned an incomplete file. Try again.");
+      meter.add(this.now(), job.received);
+      this.updateDownload(id, { receivedBytes: job.received, bytesPerSecond: null });
+      for await (const chunk of this.readRange(item, job.received, item.size, abort.signal)) {
+        abort.signal.throwIfAborted();
+        await job.sink.write(chunk);
+        job.received += chunk.length;
+        meter.add(this.now(), job.received);
+        this.updateDownload(id, { receivedBytes: job.received, bytesPerSecond: meter.bytesPerSecond });
       }
       abort.signal.throwIfAborted();
-      await sink.close();
+      if (job.received !== item.size) throw new DownloadError("Telegram returned an incomplete file. Try again.");
+      await job.sink.close();
+      this.downloadJobs.delete(id);
       this.updateDownload(id, { status: "done", bytesPerSecond: null });
     } catch (error) {
-      await sink?.abort();
-      if (error instanceof SaveCancelled) {
-        // The user closed the save dialog: nothing to show.
-        this.set({ downloads: this.state.downloads.filter((task) => task.id !== id) });
-      } else if (!abort.signal.aborted) {
-        this.updateDownload(id, {
-          status: "failed",
-          bytesPerSecond: null,
-          error: error instanceof DownloadError ? error.message : describeTransferError(error),
-        });
+      const status = this.downloadTask(id)?.status;
+      if (status === "paused") {
+        // Keeps the file open, and how far it got, for resuming.
+      } else if (status === "downloading" && abort.signal.aborted) {
+        // Resumed before it had finished stopping: carry on.
+        this.downloadAborts.delete(id);
+        return this.downloadOne(id);
+      } else {
+        await this.discardDownload(id);
+        if (error instanceof SaveCancelled) {
+          // The user closed the save dialog: nothing to show.
+          this.set({ downloads: this.state.downloads.filter((task) => task.id !== id) });
+        } else if (status !== "cancelled") {
+          this.updateDownload(id, {
+            status: "failed",
+            bytesPerSecond: null,
+            error: error instanceof DownloadError ? error.message : describeTransferError(error),
+          });
+        }
       }
     } finally {
-      this.downloadAborts.delete(id);
+      if (this.downloadAborts.get(id) === abort) this.downloadAborts.delete(id);
     }
   }
 
@@ -782,7 +841,7 @@ export class DriveController {
     });
     this.set({
       uploads: kept,
-      downloads: this.state.downloads.filter((task) => task.status === "downloading" || task.status === "queued"),
+      downloads: this.state.downloads.filter((task) => ["downloading", "queued", "paused"].includes(task.status)),
     });
   };
 
@@ -953,3 +1012,13 @@ class UniqueNames {
   }
 }
 class DownloadError extends Error {}
+
+interface DownloadJob {
+  item: DriveItem;
+  /** The file being written; created on the first run. */
+  sink: FileSink | null;
+  /** Bytes written so far: where a resumed run starts reading. */
+  received: number;
+  /** Where to create the file, when not through the saver's own dialog. */
+  create?: () => Promise<FileSink>;
+}

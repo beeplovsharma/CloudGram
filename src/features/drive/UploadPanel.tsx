@@ -20,6 +20,8 @@ export interface UploadActions {
   onResumeAll: () => void;
   onClearFinished: () => void;
   onCancelDownload?: (id: string) => void;
+  onPauseDownload?: (id: string) => void;
+  onResumeDownload?: (id: string) => void;
   onRetryDownload?: (id: string) => void;
 }
 
@@ -171,6 +173,8 @@ function downloadStatusText(task: DownloadTask): string {
       const left = formatTimeLeft(task.size - task.receivedBytes, task.bytesPerSecond);
       return [progress, formatSpeed(task.bytesPerSecond), left].filter(Boolean).join(" · ");
     }
+    case "paused":
+      return `Paused · ${progress}`;
     case "done":
       return `Downloaded · ${formatSize(task.size)}`;
     case "cancelled":
@@ -196,11 +200,27 @@ function DownloadButtons({ task, actions }: { task: DownloadTask; actions: Uploa
       </button>
     ) : null;
   }
-  return actions.onCancelDownload ? (
-    <button type="button" aria-label={`Cancel downloading ${name}`} onClick={() => actions.onCancelDownload?.(id)} className={ICON_BUTTON}>
-      <X className="size-4" />
-    </button>
-  ) : null;
+  const paused = status === "paused";
+  const toggle = paused ? actions.onResumeDownload : actions.onPauseDownload;
+  return (
+    <>
+      {toggle && (
+        <button
+          type="button"
+          aria-label={paused ? `Resume downloading ${name}` : `Pause downloading ${name}`}
+          onClick={() => toggle(id)}
+          className={ICON_BUTTON}
+        >
+          {paused ? <Play className="size-4" /> : <Pause className="size-4" />}
+        </button>
+      )}
+      {actions.onCancelDownload && (
+        <button type="button" aria-label={`Cancel downloading ${name}`} onClick={() => actions.onCancelDownload?.(id)} className={ICON_BUTTON}>
+          <X className="size-4" />
+        </button>
+      )}
+    </>
+  );
 }
 
 /** One upload or download in the list. */
@@ -303,12 +323,13 @@ export function UploadPanel(props: UploadPanelProps) {
 
 function Panel({ uploads, downloads = [], transfer, speed, onSpeedChange, ...actions }: UploadPanelProps) {
   const active = uploads.filter(isActive);
-  const paused = uploads.filter((t) => t.status === "paused");
+  const pausedDownloads = downloads.filter((t) => t.status === "paused");
+  const paused = [...uploads.filter((t) => t.status === "paused"), ...pausedDownloads];
   const receiving = downloads.filter((t) => t.status === "downloading" || t.status === "queued");
-  const finished = uploads.length - active.length - paused.length + downloads.length - receiving.length;
+  const finished = uploads.length + downloads.length - active.length - receiving.length - paused.length;
   const count = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
   const bulk = [
-    ...(active.some((t) => t.status !== "saving") ? [{ label: "Pause all", onSelect: actions.onPauseAll }] : []),
+    ...(active.some((t) => t.status !== "saving") || receiving.length > 0 ? [{ label: "Pause all", onSelect: actions.onPauseAll }] : []),
     ...(paused.length > 0 ? [{ label: "Resume all", onSelect: actions.onResumeAll }] : []),
     ...(finished > 0 ? [{ label: "Clear finished", onSelect: actions.onClearFinished }] : []),
   ];
@@ -358,7 +379,8 @@ function Panel({ uploads, downloads = [], transfer, speed, onSpeedChange, ...act
             status={downloadStatusText(task)}
             failed={task.status === "failed"}
             error={task.error}
-            fraction={task.status === "downloading" ? (task.size > 0 ? task.receivedBytes / task.size : 0) : null}
+            fraction={task.status === "downloading" || task.status === "paused" ? (task.size > 0 ? task.receivedBytes / task.size : 0) : null}
+            paused={task.status === "paused"}
             downloading
           >
             <DownloadButtons task={task} actions={actions} />

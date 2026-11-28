@@ -949,3 +949,58 @@ describe("sharing", () => {
     expect(new TextDecoder().decode(Uint8Array.from(bytes))).toBe("hello");
   });
 });
+
+describe("pausing downloads", () => {
+  /** A slow drive holding one 50 KB file whose byte i is i % 251, in 1 KB chunks. */
+  async function slowFile() {
+    const storage = createMemoryStorage({ bytesPerSecond: 200_000 });
+    const written: number[] = [];
+    const sink = { closed: false, aborted: false };
+    const saver: FileSaver = {
+      maxBytes: null,
+      create: async () => ({
+        write: async (chunk) => void chunk.forEach((byte) => written.push(byte)),
+        close: async () => void (sink.closed = true),
+        abort: async () => void (sink.aborted = true),
+      }),
+    };
+    const drive = new DriveController(storage, { saver });
+    await drive.load();
+    const messageId = await storage.files.uploadPart({ name: "a", type: "", source: { size: 1, read: async () => new Uint8Array(1) } });
+    storage.messages.get(messageId)!.data = Array.from({ length: 50 }, (_, c) => Uint8Array.from({ length: 1000 }, (_, i) => (c * 1000 + i) % 251));
+    drive.getState().items.push({ id: "f", name: "a.bin", size: 50_000, folderPath: "/", modifiedAt: 0, parts: [{ messageId, size: 50_000 }] });
+    const reads = vi.spyOn(storage.files, "downloadPart");
+    return { drive, written, sink, reads };
+  }
+
+  it("carries on from where it stopped, into the same file", async () => {
+    const { drive, written, sink, reads } = await slowFile();
+    drive.download("f");
+    const [task] = drive.getState().downloads;
+    await vi.waitFor(() => expect(drive.getState().downloads[0].receivedBytes).toBeGreaterThan(5000));
+    drive.pauseDownload(task.id);
+    await vi.waitFor(() => expect(written.length).toBe(drive.getState().downloads[0].receivedBytes));
+    const stoppedAt = written.length;
+    expect(drive.getState().downloads[0].status).toBe("paused");
+    expect(sink.aborted).toBe(false);
+
+    drive.resumeDownload(task.id);
+    await vi.waitFor(() => expect(drive.getState().downloads[0].status).toBe("done"), { timeout: 3000 });
+    expect(reads.mock.calls.at(-1)?.[2]).toEqual({ offset: stoppedAt, length: 50_000 - stoppedAt });
+    expect(written).toHaveLength(50_000);
+    expect(written.every((byte, i) => byte === i % 251)).toBe(true);
+    expect(sink.closed).toBe(true);
+  });
+
+  it("discards the file when a paused download is cancelled", async () => {
+    const { drive, sink } = await slowFile();
+    drive.download("f");
+    const [task] = drive.getState().downloads;
+    await vi.waitFor(() => expect(drive.getState().downloads[0].receivedBytes).toBeGreaterThan(0));
+    drive.pauseDownload(task.id);
+    await vi.waitFor(() => expect(drive.getState().downloads[0].status).toBe("paused"));
+    drive.cancelDownload(task.id);
+    await vi.waitFor(() => expect(sink.aborted).toBe(true));
+    expect(drive.getState().downloads[0].status).toBe("cancelled");
+  });
+});

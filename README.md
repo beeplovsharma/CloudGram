@@ -140,8 +140,11 @@ account sees the same drive.
   (`showSaveFilePicker`), so size doesn't matter. Other browsers gather the
   file in memory and then save it, so they're capped at 2 GB
   (`src/adapters/browser/fileSaver.ts`). Downloads show in the transfers
-  panel with speed and time left. They can be cancelled, and a failed one
-  restarts from the beginning when retried.
+  panel with speed and time left. Pausing stops reading but keeps the file
+  open; resuming asks Telegram only for the bytes after the last one written,
+  so nothing is fetched twice. Pause all and Resume all cover downloads too.
+  A paused download is lost when the tab closes, which asks first. A failed
+  one restarts from the beginning when retried.
 - **Previews:** when an image or video is uploaded, the browser draws a JPEG
   of at most 320 px (a frame a second in, for video) and sends it as the
   document's thumbnail (`src/adapters/browser/thumbnail.ts`). Files the
