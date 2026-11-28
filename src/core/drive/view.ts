@@ -31,7 +31,7 @@ export function childFolders(
     if (child && !counts.has(child)) counts.set(child, 0);
   }
   for (const item of items) {
-    if (item.trashed) continue;
+    if (item.trashed || item.archived) continue;
     const child = childContaining(parent, item.folderPath);
     if (child) counts.set(child, (counts.get(child) ?? 0) + 1);
   }
@@ -39,22 +39,27 @@ export function childFolders(
 }
 
 const newestFirst = (a: DriveItem, b: DriveItem) => b.modifiedAt - a.modifiedAt;
+const newestTrashedFirst = (a: DriveItem, b: DriveItem) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0);
 
 /**
- * The files to show, newest first. A search covers the whole drive, or only the
- * trash while the trash is open.
+ * The files to show, newest first. Trashed files show only in the trash, and
+ * archived ones only in the archive. A search covers the section's files: the
+ * whole drive, the archive or the trash.
  */
 export function listFiles(
   items: readonly DriveItem[],
   { section, folder, query }: ListingRequest
 ): DriveItem[] {
   const inTrash = section === "trash";
-  const candidates = items.filter((item) => Boolean(item.trashed) === inTrash);
+  const inArchive = section === "archive";
+  const candidates = items.filter(
+    (item) => Boolean(item.trashed) === inTrash && (inTrash || Boolean(item.archived) === inArchive)
+  );
   const needle = query.trim().toLocaleLowerCase();
   if (needle) {
     return candidates
       .filter((item) => item.name.toLocaleLowerCase().includes(needle))
-      .sort(newestFirst);
+      .sort(inTrash ? newestTrashedFirst : newestFirst);
   }
   switch (section) {
     case "my-files":
@@ -63,8 +68,10 @@ export function listFiles(
       return candidates.filter((item) => item.starred).sort(newestFirst);
     case "recent":
       return candidates.sort(newestFirst).slice(0, RECENT_LIMIT);
-    case "trash":
+    case "archive":
       return candidates.sort(newestFirst);
+    case "trash":
+      return candidates.sort(newestTrashedFirst);
     case "shared":
       return [];
   }

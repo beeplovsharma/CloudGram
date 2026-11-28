@@ -51,6 +51,17 @@ account sees the same drive.
   after a later upload into the old name would move that file too), so the
   catalog remembers which messages it wrote itself and skips them when it
   reads the log again.
+- **Trash, archive, delete:** each is a catalog entry naming up to 60 files
+  (`trash`, `restore`, `archive`, `unarchive`, `delete`). Trashed and archived
+  files only get a flag: they leave My Drive, Recent and search, and show in
+  Trash or Archive, where a search covers just that section. Archiving keeps
+  a file out of the way without deleting it. Delete forever (or Empty trash)
+  writes the `delete` entry first, then deletes the file's Telegram messages,
+  except those a copy still uses. A file whose messages were gone but that
+  still listed would be broken, while unlisted messages only waste space.
+  Trashing, restoring and archiving can be undone from the notice that
+  follows; deleting forever asks first. Folders can't be trashed or archived
+  yet.
 - **Drag and drop:** drag a file or folder onto a folder card or a breadcrumb
   to move it there. Files dragged in from the computer upload into the folder
   they're dropped on, or into the open folder when dropped elsewhere.
@@ -137,8 +148,8 @@ adapter.
 1. Resuming downloads, and downloading a whole folder.
 2. Catalog snapshots, so startup doesn't replay the whole log. Today it pages
    through the channel's full history, file messages included.
-3. More catalog operations: trash, star, selecting several files at once. Trash
-   must keep shared parts while a copy still uses them.
+3. More catalog operations: star, trashing or archiving whole folders,
+   selecting several files at once.
 4. Picking up changes from other devices without a reload.
 
 ## Reference

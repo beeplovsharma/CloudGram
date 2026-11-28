@@ -12,6 +12,10 @@ export interface DriveItem {
   owner?: string;
   starred?: boolean;
   trashed?: boolean;
+  /** When it went to the trash, epoch milliseconds. */
+  trashedAt?: number;
+  /** Kept out of My Drive, Recent and search, but not deleted. */
+  archived?: boolean;
   /** MIME type, or "" when unknown. */
   type?: string;
   /** The messages holding the bytes, in order. Absent for sample files. */
@@ -31,7 +35,7 @@ export interface FolderSummary {
   fileCount: number;
 }
 
-export type Section = "my-files" | "shared" | "recent" | "starred" | "trash";
+export type Section = "my-files" | "shared" | "recent" | "starred" | "archive" | "trash";
 
 export interface ListingRequest {
   section: Section;

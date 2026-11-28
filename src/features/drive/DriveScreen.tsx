@@ -1,6 +1,8 @@
 import "./theme.css";
 import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
+  Archive,
+  ArchiveRestore,
   Copy,
   Download,
   FolderInput,
@@ -11,6 +13,8 @@ import {
   Pencil,
   Play,
   RefreshCw,
+  RotateCcw,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { AnimatePresence } from "motion/react";
@@ -30,10 +34,12 @@ import type {
 import { canOpen, childFolders, folderName, listFiles, ROOT } from "@/core/drive/view";
 import { FileGrid, FileTable } from "./FileList";
 import {
+  ConfirmDialog,
   FolderPickerDialog,
   NameDialog,
   RightClickMenu,
   ThemeRoot,
+  type ConfirmRequest,
   type FolderPick,
   type MenuEntry,
   type NameRequest,
@@ -82,6 +88,13 @@ export interface DriveScreenProps {
     onCreateFolder: (parent: string, name: string) => Promise<string>;
     onRenameFolder: (path: string, name: string) => Promise<string>;
     onMoveFolder: (path: string, parent: string) => Promise<string>;
+    onTrash: (ids: string[]) => Promise<void>;
+    onRestore: (ids: string[]) => Promise<void>;
+    onArchive: (ids: string[]) => Promise<void>;
+    onUnarchive: (ids: string[]) => Promise<void>;
+    /** Removes files for good, with their stored messages. */
+    onDeleteForever: (ids: string[]) => Promise<void>;
+    onEmptyTrash: () => Promise<void>;
   };
   /** Reloads the file list. */
   onRefresh?: () => void;
@@ -96,6 +109,13 @@ export interface DriveScreenProps {
   sidebarCollapsed?: boolean;
   onSidebarCollapsedChange?: (collapsed: boolean) => void;
   onLogout?: () => void;
+}
+
+interface Notice {
+  text: string;
+  error: boolean;
+  /** Offered as an Undo button. */
+  undo?: () => void;
 }
 
 const CRUMB =
@@ -132,7 +152,8 @@ export function DriveScreen(props: DriveScreenProps) {
   const [themeRoot, setThemeRoot] = useState<HTMLElement | null>(null);
   const [naming, setNaming] = useState<NameRequest | null>(null);
   const [picking, setPicking] = useState<FolderPick | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [confirming, setConfirming] = useState<ConfirmRequest | null>(null);
   const [dropOver, setDropOver] = useState<string | null>(null);
   const [viewing, setViewing] = useState<DriveItem | null>(null);
   /** What is being dragged inside the drive. Drag data can't be read until the drop. */
@@ -178,14 +199,15 @@ export function DriveScreen(props: DriveScreenProps) {
 
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(null), notice.error ? 6000 : 3000);
+    // Longer when there's something to read or undo.
+    const timer = setTimeout(() => setNotice(null), notice.error || notice.undo ? 6000 : 3000);
     return () => clearTimeout(timer);
   }, [notice]);
 
   /** Runs an action started without a dialog, such as a drop, and reports how it went. */
-  const report = (action: Promise<unknown>, done: string) =>
+  const report = (action: Promise<unknown>, done: string, undo?: () => Promise<unknown>) =>
     action.then(
-      () => setNotice({ text: done, error: false }),
+      () => setNotice({ text: done, error: false, undo: undo && (() => void report(undo(), "Undone")) }),
       (error) => setNotice({ text: error instanceof Error ? error.message : "Something went wrong.", error: true })
     );
 
@@ -230,7 +252,47 @@ export function DriveScreen(props: DriveScreenProps) {
     const open: MenuEntry[] = openFile && canOpen(file)
       ? [{ label: "Open", icon: <Play className="size-4" />, onSelect: () => openFile(file) }]
       : [];
-    if (file.trashed || !fileActions) return [...open, download];
+    if (!fileActions) return [...open, download];
+    const ids = [file.id];
+    const quoted = `“${file.name}”`;
+    const deleteForever: MenuEntry = {
+      label: "Delete forever",
+      icon: <Trash2 className="size-4" />,
+      onSelect: () =>
+        setConfirming({
+          title: "Delete forever?",
+          message: `${quoted} will be deleted from your Telegram channel. This can’t be undone.`,
+          confirmLabel: "Delete forever",
+          danger: true,
+          onConfirm: () => fileActions.onDeleteForever(ids),
+        }),
+    };
+    if (file.trashed) {
+      return [
+        {
+          label: "Restore",
+          icon: <RotateCcw className="size-4" />,
+          onSelect: () => void report(fileActions.onRestore(ids), `Restored ${quoted}`, () => fileActions.onTrash(ids)),
+        },
+        deleteForever,
+      ];
+    }
+    const archiveEntry: MenuEntry = file.archived
+      ? {
+          label: "Unarchive",
+          icon: <ArchiveRestore className="size-4" />,
+          onSelect: () => void report(fileActions.onUnarchive(ids), `Moved ${quoted} back to My Drive`, () => fileActions.onArchive(ids)),
+        }
+      : {
+          label: "Archive",
+          icon: <Archive className="size-4" />,
+          onSelect: () => void report(fileActions.onArchive(ids), `Archived ${quoted}`, () => fileActions.onUnarchive(ids)),
+        };
+    const trashEntry: MenuEntry = {
+      label: "Move to trash",
+      icon: <Trash2 className="size-4" />,
+      onSelect: () => void report(fileActions.onTrash(ids), `Moved ${quoted} to the trash`, () => fileActions.onRestore(ids)),
+    };
     return [
       ...open,
       download,
@@ -272,6 +334,9 @@ export function DriveScreen(props: DriveScreenProps) {
             onPick: (target) => fileActions.onCopy([file.id], target),
           }),
       },
+      null,
+      archiveEntry,
+      trashEntry,
     ];
   };
 
@@ -437,6 +502,8 @@ export function DriveScreen(props: DriveScreenProps) {
       ? "Sharing isn’t available yet."
       : section === "trash"
         ? "Trash is empty."
+        : section === "archive"
+        ? "No archived files. Archive files to keep them out of the way without deleting them."
         : section === "starred"
           ? "No starred files."
           : onUpload
@@ -517,6 +584,23 @@ export function DriveScreen(props: DriveScreenProps) {
               )}
             </h1>
 
+            {section === "trash" && !searching && files.length > 0 && fileActions && (
+              <button
+                type="button"
+                onClick={() =>
+                  setConfirming({
+                    title: "Empty trash?",
+                    message: `${files.length === 1 ? "1 file" : `${files.length} files`} will be deleted from your Telegram channel. This can’t be undone.`,
+                    confirmLabel: "Empty trash",
+                    danger: true,
+                    onConfirm: fileActions.onEmptyTrash,
+                  })
+                }
+                className="ml-auto h-11 shrink-0 rounded-full px-4 text-sm font-semibold text-(--cg-danger) hover:bg-(--cg-hover)"
+              >
+                Empty trash
+              </button>
+            )}
             <div ref={viewToggle} role="group" aria-label="View" className="cg-panel relative flex h-11 shrink-0 items-center gap-0.5 rounded-full p-[3px]">
               <SlidingPill container={viewToggle} selector='[aria-pressed="true"]' watch={[view]} className="rounded-full bg-(--cg-field)" />
               {VIEWS.map(({ id, label, icon: Icon }) => (
@@ -618,22 +702,35 @@ export function DriveScreen(props: DriveScreenProps) {
       {fileActions && (
         <>
           <NameDialog request={naming} onClose={() => setNaming(null)} />
+          <ConfirmDialog request={confirming} onClose={() => setConfirming(null)} />
           <FolderPickerDialog pick={picking} folders={allFolders} onClose={() => setPicking(null)} />
         </>
       )}
       <AnimatePresence>
         {notice && (
-          <m.p
+          <m.div
             key={notice.text}
             role={notice.error ? "alert" : "status"}
-            className={`cg-panel cg-menu fixed bottom-4 left-1/2 z-40 max-w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 rounded-full px-5 py-2.5 text-sm ${notice.error ? "text-(--cg-danger)" : ""}`}
+            className={`cg-panel cg-menu fixed bottom-4 left-1/2 z-40 flex max-w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 items-center gap-4 rounded-full px-5 py-2.5 text-sm ${notice.error ? "text-(--cg-danger)" : ""}`}
             initial={{ opacity: 0, y: 16, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.97 }}
             transition={POP}
           >
-            {notice.text}
-          </m.p>
+            <span className="min-w-0 truncate">{notice.text}</span>
+            {notice.undo && (
+              <button
+                type="button"
+                onClick={() => {
+                  notice.undo?.();
+                  setNotice(null);
+                }}
+                className="shrink-0 font-semibold text-(--cg-accent-text) hover:underline"
+              >
+                Undo
+              </button>
+            )}
+          </m.div>
         )}
       </AnimatePresence>
       {media && (

@@ -22,8 +22,10 @@ import {
   cleanName,
   isWithin,
   encodeEntry,
+  MAX_BULK_IDS,
   MAX_ENTRY_LENGTH,
   type AddFileEntry,
+  type BulkOp,
   type CatalogEntry,
 } from "./catalog";
 import { hasPreview } from "./view";
@@ -467,6 +469,45 @@ export class DriveController {
     });
     await this.record(entries);
   };
+
+  /** Moves files to the trash, where they can be restored. Rejects with a DriveActionError. */
+  trash = (ids: string[]): Promise<void> => this.bulk("trash", ids, (item) => !item.trashed);
+
+  /** Brings files back from the trash, to the folders they were in. */
+  restore = (ids: string[]): Promise<void> => this.bulk("restore", ids, (item) => Boolean(item.trashed));
+
+  /** Keeps files out of My Drive, Recent and search, without deleting them. */
+  archive = (ids: string[]): Promise<void> => this.bulk("archive", ids, (item) => !item.archived);
+
+  unarchive = (ids: string[]): Promise<void> => this.bulk("unarchive", ids, (item) => Boolean(item.archived));
+
+  /**
+   * Removes files for good. Their messages are deleted too, except those a
+   * copy still uses. Rejects with a DriveActionError.
+   */
+  deleteForever = async (ids: string[]): Promise<void> => {
+    const gone = ids.map((id) => this.item(id));
+    // The entry goes first: a file whose messages vanished but which still
+    // listed would be broken, while unlisted messages only waste space.
+    await this.bulk("delete", ids, () => true);
+    const inUse = new Set(this.catalog.items.flatMap((item) => item.parts?.map((p) => p.messageId) ?? []));
+    const orphans = [...new Set(gone.flatMap((item) => item.parts?.map((p) => p.messageId) ?? []))].filter((m) => !inUse.has(m));
+    if (orphans.length) await this.storage.files.deleteMessages(orphans).catch(() => {});
+  };
+
+  /** Deletes everything in the trash for good. */
+  emptyTrash = (): Promise<void> =>
+    this.deleteForever(this.state.items.filter((item) => item.trashed).map((item) => item.id));
+
+  /** Records `op` for the files it would change, a batch of ids per entry. */
+  private async bulk(op: BulkOp, ids: string[], applies: (item: DriveItem) => boolean): Promise<void> {
+    const targets = ids.filter((id) => applies(this.item(id)));
+    const entries: CatalogEntry[] = [];
+    for (let i = 0; i < targets.length; i += MAX_BULK_IDS) {
+      entries.push({ op, ids: targets.slice(i, i + MAX_BULK_IDS), at: this.now() });
+    }
+    await this.record(entries);
+  }
 
   /** Makes an empty folder in `parent`. Resolves to its path. */
   createFolder = async (parent: string, input: string): Promise<string> => {

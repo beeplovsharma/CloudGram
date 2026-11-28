@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Catalog, decodeEntry, encodeEntry, ENTRY_PREFIX, isWithin, type AddFileEntry } from "../catalog";
+import { Catalog, decodeEntry, encodeEntry, ENTRY_PREFIX, isWithin, type AddFileEntry, type CatalogEntry } from "../catalog";
 
 const entry: AddFileEntry = {
   op: "add",
@@ -192,5 +192,41 @@ describe("folder entries", () => {
     expect(isWithin("/A", "/A")).toBe(true);
     expect(isWithin("/AB", "/A")).toBe(false);
     expect(isWithin("/anything", "/")).toBe(true);
+  });
+});
+
+describe("trash, archive and delete entries", () => {
+  const add = (id: string, msg: number) =>
+    encodeEntry({ op: "add", id, name: `${id}.txt`, size: 1, type: "", folder: "/", at: 1, parts: [{ messageId: msg, size: 1 }] });
+
+  it("round-trips bulk entries and rejects malformed ones", () => {
+    const entry: CatalogEntry = { op: "trash", ids: ["a", "b"], at: 5 };
+    expect(decodeEntry(encodeEntry(entry))).toEqual(entry);
+    expect(decodeEntry('cloudgram/1 {"op":"trash","ids":[],"at":5}')).toBeNull();
+    expect(decodeEntry('cloudgram/1 {"op":"archive","ids":[""],"at":5}')).toBeNull();
+    expect(decodeEntry(`cloudgram/1 {"op":"delete","ids":${JSON.stringify(Array.from({ length: 61 }, (_, i) => `f${i}`))},"at":5}`)).toBeNull();
+  });
+
+  it("flags, unflags and removes files when replayed", () => {
+    const catalog = new Catalog();
+    const texts = [
+      add("a", 1),
+      add("b", 2),
+      encodeEntry({ op: "trash", ids: ["a", "missing"], at: 9 }),
+      encodeEntry({ op: "archive", ids: ["b"], at: 9 }),
+    ];
+    texts.forEach((text, i) => catalog.applyLog({ messageId: 10 + i, text }));
+    const byId = (id: string) => catalog.items.find((item) => item.id === id);
+    expect(byId("a")).toMatchObject({ trashed: true, trashedAt: 9 });
+    expect(byId("b")).toMatchObject({ archived: true });
+
+    catalog.applyLog({ messageId: 20, text: encodeEntry({ op: "restore", ids: ["a"], at: 10 }) });
+    catalog.applyLog({ messageId: 21, text: encodeEntry({ op: "unarchive", ids: ["b"], at: 10 }) });
+    expect(byId("a")?.trashed).toBeUndefined();
+    expect(byId("b")?.archived).toBeUndefined();
+
+    catalog.applyLog({ messageId: 22, text: encodeEntry({ op: "delete", ids: ["a"], at: 11 }) });
+    expect(byId("a")).toBeUndefined();
+    expect(catalog.items).toHaveLength(1);
   });
 });

@@ -754,3 +754,52 @@ describe("reading a range", () => {
     ]);
   });
 });
+
+describe("trash, archive and delete", () => {
+  async function withFiles(...names: string[]) {
+    const storage = createMemoryStorage();
+    const { drive } = setup(storage);
+    await drive.load();
+    drive.upload(names.map((name) => localFile(name, 10)), "/");
+    await settled(drive);
+    const id = (name: string) => drive.getState().items.find((item) => item.name === name)!.id;
+    return { drive, storage, id };
+  }
+
+  it("trashes, restores, archives and unarchives", async () => {
+    const { drive, id } = await withFiles("a.txt");
+    const a = id("a.txt");
+    await drive.trash([a]);
+    expect(drive.getState().items[0]).toMatchObject({ trashed: true, trashedAt: 1000 });
+    await drive.restore([a]);
+    expect(drive.getState().items[0].trashed).toBeUndefined();
+    await drive.archive([a]);
+    expect(drive.getState().items[0].archived).toBe(true);
+    await drive.unarchive([a]);
+    expect(drive.getState().items[0].archived).toBeUndefined();
+  });
+
+  it("writes nothing for files already in the wanted state", async () => {
+    const { drive, storage, id } = await withFiles("a.txt");
+    const before = storage.messages.size;
+    await drive.restore([id("a.txt")]);
+    expect(storage.messages.size).toBe(before);
+  });
+
+  it("deletes messages only when no copy still uses them", async () => {
+    const { drive, storage, id } = await withFiles("a.txt", "b.txt");
+    const a = id("a.txt");
+    const aMessage = drive.getState().items.find((item) => item.id === a)!.parts![0].messageId;
+    await drive.copy([a], "/Elsewhere");
+    await drive.deleteForever([a]);
+    expect(drive.getState().items.some((item) => item.id === a)).toBe(false);
+    // The copy still points at it.
+    expect(storage.messages.has(aMessage)).toBe(true);
+
+    const copy = drive.getState().items.find((item) => item.folderPath === "/Elsewhere")!;
+    await drive.trash([copy.id, id("b.txt")]);
+    await drive.emptyTrash();
+    expect(drive.getState().items).toEqual([]);
+    expect([...storage.messages.values()].filter((m) => m.name)).toEqual([]);
+  });
+});

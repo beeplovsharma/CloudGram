@@ -155,3 +155,24 @@ describe("storage by kind", () => {
     expect(storageByKind([])).toEqual([]);
   });
 });
+
+describe("archive and trash listings", () => {
+  const file = (id: string, extra: Partial<DriveItem> = {}): DriveItem => ({ id, name: id, size: 1, folderPath: "/", modifiedAt: 1, ...extra });
+  const items = [file("plain"), file("kept", { archived: true }), file("gone", { trashed: true, trashedAt: 5 }), file("both", { archived: true, trashed: true, trashedAt: 9 })];
+  const ids = (section: "my-files" | "archive" | "trash" | "recent", query = "") =>
+    listFiles(items, { section, folder: "/", query }).map((item) => item.id);
+
+  it("keeps archived and trashed files out of the drive and each other's sections", () => {
+    expect(ids("my-files")).toEqual(["plain"]);
+    expect(ids("recent")).toEqual(["plain"]);
+    expect(ids("archive")).toEqual(["kept"]);
+    // Newest to the trash first, archived or not.
+    expect(ids("trash")).toEqual(["both", "gone"]);
+  });
+
+  it("searches within the open section", () => {
+    expect(ids("my-files", "e")).toEqual([]);
+    expect(ids("archive", "kep")).toEqual(["kept"]);
+    expect(ids("trash", "o")).toEqual(["both", "gone"]);
+  });
+});

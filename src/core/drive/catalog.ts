@@ -10,9 +10,13 @@
  *   cloudgram/1 {"op":"copy","id":"<new>","name":"a.pdf","folder":"/","at":…} plus the source id
  *   cloudgram/1 {"op":"mkdir","path":"/Work/New","at":…}
  *   cloudgram/1 {"op":"mvdir","path":"/Work/New","to":"/Archive/Old","at":…}
+ *   cloudgram/1 {"op":"trash","ids":["…","…"],"at":…} and likewise restore,
+ *               archive, unarchive and delete
  *
  * mvdir renames or moves a folder with everything in it, in one entry.
  * A copy names the same messages as its source, so nothing is uploaded again.
+ * Trash and archive only flag files; delete removes them from the catalog,
+ * and their messages are deleted once no other file (a copy) still uses them.
  * Entries about a file the catalog doesn't have are skipped, and so are
  * unknown operations, so older versions can read newer logs.
  */
@@ -72,7 +76,27 @@ export interface MoveFolderEntry {
   at: number;
 }
 
-export type CatalogEntry = AddFileEntry | RenameEntry | MoveEntry | CopyEntry | MakeFolderEntry | MoveFolderEntry;
+export type BulkOp = "trash" | "restore" | "archive" | "unarchive" | "delete";
+
+/** Changes several files at once. */
+export interface BulkEntry {
+  op: BulkOp;
+  ids: string[];
+  at: number;
+}
+
+const BULK_OPS: readonly string[] = ["trash", "restore", "archive", "unarchive", "delete"];
+/** Files named in one bulk entry, which keeps it well inside a message. */
+export const MAX_BULK_IDS = 60;
+
+export type CatalogEntry =
+  | AddFileEntry
+  | RenameEntry
+  | MoveEntry
+  | CopyEntry
+  | MakeFolderEntry
+  | MoveFolderEntry
+  | BulkEntry;
 
 /** Whether `path` is `folder` or inside it. */
 export function isWithin(path: string, folder: string): boolean {
@@ -138,6 +162,11 @@ export function decodeEntry(text: string): CatalogEntry | null {
     if (!isFolder(path) || !isFolder(to) || path === "/" || to === "/" || !isCount(at)) return null;
     return isWithin(to, path) ? null : { op, path, to, at };
   }
+  if (typeof op === "string" && BULK_OPS.includes(op)) {
+    const ids = raw.ids;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_BULK_IDS || !ids.every(isId) || !isCount(at)) return null;
+    return { op: op as BulkOp, ids, at };
+  }
   if (!isId(id) || !isCount(at)) return null;
   switch (op) {
     case "rename":
@@ -183,6 +212,7 @@ export class Catalog {
   lastMessageId = 0;
 
   apply(entry: CatalogEntry): void {
+    if ("ids" in entry) return this.applyBulk(entry);
     const item = "id" in entry ? this.byId.get(entry.id) : undefined;
     switch (entry.op) {
       case "add":
@@ -219,6 +249,34 @@ export class Catalog {
         // Keeps the folder visible even if it was only implied by its files.
         this.folderSet.add(to);
         return;
+      }
+    }
+  }
+
+  private applyBulk({ op, ids, at }: BulkEntry): void {
+    for (const id of ids) {
+      const item = this.byId.get(id);
+      if (!item) continue;
+      switch (op) {
+        case "trash":
+          this.byId.set(id, { ...item, trashed: true, trashedAt: at });
+          break;
+        case "restore": {
+          const { trashed: _trashed, trashedAt: _at, ...rest } = item;
+          this.byId.set(id, rest);
+          break;
+        }
+        case "archive":
+          this.byId.set(id, { ...item, archived: true });
+          break;
+        case "unarchive": {
+          const { archived: _archived, ...rest } = item;
+          this.byId.set(id, rest);
+          break;
+        }
+        case "delete":
+          this.byId.delete(id);
+          break;
       }
     }
   }

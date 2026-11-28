@@ -111,6 +111,44 @@ function Footer({ busy, error, label, onClose, disabled }: { busy: boolean; erro
   );
 }
 
+export interface ConfirmRequest {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  /** Drawn in the danger colour, for what can't be undone. */
+  danger?: boolean;
+  onConfirm: () => Promise<void>;
+}
+
+/** Asks before doing something that can't be undone. */
+export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | null; onClose: () => void }) {
+  const { busy, error, submit } = useSubmit(() => request!.onConfirm(), onClose);
+  return (
+    <Modal open={request !== null} onClose={onClose} title={request?.title ?? ""}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit(undefined);
+        }}
+      >
+        <p className="mt-3 text-sm text-(--cg-muted)">{request?.message}</p>
+        {error && <p role="alert" className="mt-3 text-sm text-(--cg-danger)">{error}</p>}
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className={SECONDARY}>Cancel</button>
+          <button
+            type="submit"
+            autoFocus
+            disabled={busy}
+            className={request?.danger ? `${BUTTON} bg-(--cg-danger) text-white hover:brightness-105` : PRIMARY}
+          >
+            {busy ? "Working…" : request?.confirmLabel}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 export interface NameRequest {
   title: string;
   /** Starting text. */
