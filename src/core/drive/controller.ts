@@ -93,6 +93,16 @@ export interface DriveOptions {
   saver?: FileSaver;
 }
 
+/** What trashing or archiving a folder changed, so it can be undone. */
+export interface FolderRemoval {
+  op: "trash" | "archive";
+  path: string;
+  /** The files it trashed or archived. */
+  ids: string[];
+  /** The folders made with mkdir that it removed. */
+  folders: string[];
+}
+
 /** A change the user asked for could not be saved. The message is for them. */
 export class DriveActionError extends Error {}
 
@@ -536,14 +546,46 @@ export class DriveController {
   emptyTrash = (): Promise<void> =>
     this.deleteForever(this.state.items.filter((item) => item.trashed).map((item) => item.id));
 
+  /**
+   * Moves a folder to the trash: every file in it, at any depth, and the
+   * folder itself. Restoring the files brings their folders back. Resolves to
+   * what undoFolder needs to put it all back.
+   */
+  trashFolder = (path: string): Promise<FolderRemoval> =>
+    this.removeFolder(path, "trash", (item) => !item.trashed);
+
+  /** Archives every file in a folder, at any depth, and removes the folder from My Drive. */
+  archiveFolder = (path: string): Promise<FolderRemoval> =>
+    this.removeFolder(path, "archive", (item) => !item.trashed && !item.archived);
+
+  /** Puts back a folder that was trashed or archived. */
+  undoFolder = async ({ op, ids, folders }: FolderRemoval): Promise<void> => {
+    const present = ids.filter((id) => this.state.items.some((item) => item.id === id));
+    await this.record([
+      ...this.bulkEntries(op === "trash" ? "restore" : "unarchive", present),
+      ...folders.map((path): CatalogEntry => ({ op: "mkdir", path, at: this.now() })),
+    ]);
+  };
+
+  private async removeFolder(path: string, op: "trash" | "archive", applies: (item: DriveItem) => boolean): Promise<FolderRemoval> {
+    if (path === "/") throw new DriveActionError("My Drive itself can’t be removed.");
+    const ids = this.state.items.filter((item) => isWithin(item.folderPath, path) && applies(item)).map((item) => item.id);
+    const folders = this.catalog.folders.filter((folder) => isWithin(folder, path));
+    await this.record([...this.bulkEntries(op, ids), { op: "rmdir", path, at: this.now() }]);
+    return { op, path, ids, folders };
+  }
+
   /** Records `op` for the files it would change, a batch of ids per entry. */
   private async bulk(op: BulkOp, ids: string[], applies: (item: DriveItem) => boolean): Promise<void> {
-    const targets = ids.filter((id) => applies(this.item(id)));
+    await this.record(this.bulkEntries(op, ids.filter((id) => applies(this.item(id)))));
+  }
+
+  private bulkEntries(op: BulkOp, ids: string[]): CatalogEntry[] {
     const entries: CatalogEntry[] = [];
-    for (let i = 0; i < targets.length; i += MAX_BULK_IDS) {
-      entries.push({ op, ids: targets.slice(i, i + MAX_BULK_IDS), at: this.now() });
+    for (let i = 0; i < ids.length; i += MAX_BULK_IDS) {
+      entries.push({ op, ids: ids.slice(i, i + MAX_BULK_IDS), at: this.now() });
     }
-    await this.record(entries);
+    return entries;
   }
 
   /** Makes an empty folder in `parent`. Resolves to its path. */

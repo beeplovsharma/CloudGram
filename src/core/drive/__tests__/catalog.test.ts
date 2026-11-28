@@ -230,3 +230,15 @@ describe("trash, archive and delete entries", () => {
     expect(catalog.items).toHaveLength(1);
   });
 });
+
+describe("rmdir", () => {
+  it("forgets made folders at or under the path, and round-trips", () => {
+    const entry: CatalogEntry = { op: "rmdir", path: "/A", at: 3 };
+    expect(decodeEntry(encodeEntry(entry))).toEqual(entry);
+    expect(decodeEntry('cloudgram/1 {"op":"rmdir","path":"/","at":3}')).toBeNull();
+    const catalog = new Catalog();
+    ["/A", "/A/B", "/AB"].forEach((path, i) => catalog.applyLog({ messageId: i + 1, text: encodeEntry({ op: "mkdir", path, at: 1 }) }));
+    catalog.applyLog({ messageId: 9, text: encodeEntry(entry) });
+    expect(catalog.folders).toEqual(["/AB"]);
+  });
+});

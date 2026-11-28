@@ -60,8 +60,13 @@ account sees the same drive.
   except those a copy still uses. A file whose messages were gone but that
   still listed would be broken, while unlisted messages only waste space.
   Trashing, restoring and archiving can be undone from the notice that
-  follows; deleting forever asks first. Folders can't be trashed or archived
-  yet.
+  follows; deleting forever asks first.
+- **Folders** are paths, not stored objects, so trashing or archiving one
+  acts on every file in it, at any depth, then removes the folder with an
+  `rmdir` entry (which forgets folders made with New folder). Restoring the
+  files brings their folders back, since files keep their paths; Undo also
+  brings back empty subfolders. A folder whose files are all trashed or
+  archived no longer shows, and its name can be used again.
 - **Selecting:** click a file to select it (media also opens), ⌘/Ctrl+click
   to add or remove one, Shift+click for a range, or drag on empty space to
   draw a box (it scrolls the list near the edges; hold ⌘, Ctrl or Shift to add
@@ -157,7 +162,8 @@ adapter.
 1. Resuming downloads, and downloading a whole folder.
 2. Catalog snapshots, so startup doesn't replay the whole log. Today it pages
    through the channel's full history, file messages included.
-3. More catalog operations: star, trashing or archiving whole folders.
+3. More catalog operations: star; a trashed folder shown as one item in the
+   Trash rather than as its files.
 4. Picking up changes from other devices without a reload.
 
 ## Reference

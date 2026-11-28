@@ -10,6 +10,7 @@
  *   cloudgram/1 {"op":"copy","id":"<new>","name":"a.pdf","folder":"/","at":…} plus the source id
  *   cloudgram/1 {"op":"mkdir","path":"/Work/New","at":…}
  *   cloudgram/1 {"op":"mvdir","path":"/Work/New","to":"/Archive/Old","at":…}
+ *   cloudgram/1 {"op":"rmdir","path":"/Work/Old","at":…}
  *   cloudgram/1 {"op":"trash","ids":["…","…"],"at":…} and likewise restore,
  *               archive, unarchive and delete
  *
@@ -76,6 +77,16 @@ export interface MoveFolderEntry {
   at: number;
 }
 
+/**
+ * Forgets folders made with mkdir, at or under `path`. Files are untouched: a
+ * folder still shows while a file in it is neither trashed nor archived.
+ */
+export interface RemoveFolderEntry {
+  op: "rmdir";
+  path: string;
+  at: number;
+}
+
 export type BulkOp = "trash" | "restore" | "archive" | "unarchive" | "delete";
 
 /** Changes several files at once. */
@@ -96,6 +107,7 @@ export type CatalogEntry =
   | CopyEntry
   | MakeFolderEntry
   | MoveFolderEntry
+  | RemoveFolderEntry
   | BulkEntry;
 
 /** Whether `path` is `folder` or inside it. */
@@ -157,6 +169,7 @@ export function decodeEntry(text: string): CatalogEntry | null {
   }
   const { op, id, name, size, type, folder, at } = raw ?? {};
   if (op === "mkdir") return isFolder(raw.path) && raw.path !== "/" && isCount(at) ? { op, path: raw.path, at } : null;
+  if (op === "rmdir") return isFolder(raw.path) && raw.path !== "/" && isCount(at) ? { op, path: raw.path, at } : null;
   if (op === "mvdir") {
     const { path, to } = raw;
     if (!isFolder(path) || !isFolder(to) || path === "/" || to === "/" || !isCount(at)) return null;
@@ -235,6 +248,9 @@ export class Catalog {
       case "mkdir":
         this.folderSet.add(entry.path);
         return;
+      case "rmdir":
+        for (const folder of [...this.folderSet]) if (isWithin(folder, entry.path)) this.folderSet.delete(folder);
+        return;
       case "mvdir": {
         const { path, to } = entry;
         if (isWithin(to, path)) return;
@@ -298,11 +314,16 @@ export class Catalog {
     return [...this.folderSet];
   }
 
-  /** Whether a folder exists, made explicitly or implied by a file in it. */
+  /**
+   * Whether a folder exists: made explicitly, or implied by a file in it that
+   * is neither trashed nor archived, as the drive shows it.
+   */
   hasFolder(path: string): boolean {
     if (path === "/" || this.folderSet.has(path)) return true;
     for (const folder of this.folderSet) if (isWithin(folder, path)) return true;
-    for (const item of this.byId.values()) if (isWithin(item.folderPath, path)) return true;
+    for (const item of this.byId.values()) {
+      if (!item.trashed && !item.archived && isWithin(item.folderPath, path)) return true;
+    }
     return false;
   }
 

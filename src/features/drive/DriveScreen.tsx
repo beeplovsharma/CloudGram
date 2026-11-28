@@ -21,7 +21,7 @@ import {
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
 import { isWithin } from "@/core/drive/catalog";
-import { parentOf, type DownloadTask, type UploadTask } from "@/core/drive/controller";
+import { parentOf, type DownloadTask, type FolderRemoval, type UploadTask } from "@/core/drive/controller";
 import type { SpeedChoice } from "@/core/drive/autoSpeed";
 import type { TransferSpeed, TransferStats } from "@/core/ports/storage";
 import type {
@@ -98,6 +98,10 @@ export interface DriveScreenProps {
     /** Removes files for good, with their stored messages. */
     onDeleteForever: (ids: string[]) => Promise<void>;
     onEmptyTrash: () => Promise<void>;
+    /** Trashes or archives everything in a folder; the result undoes it. */
+    onTrashFolder: (path: string) => Promise<FolderRemoval>;
+    onArchiveFolder: (path: string) => Promise<FolderRemoval>;
+    onUndoFolder: (removal: FolderRemoval) => Promise<void>;
   };
   /** Reloads the file list. */
   onRefresh?: () => void;
@@ -233,6 +237,24 @@ export function DriveScreen(props: DriveScreenProps) {
   };
 
   const label = (path: string) => (path === ROOT ? "My Drive" : folderName(path));
+
+  /** Trashes or archives a folder, stepping out of it first if it's open, with Undo. */
+  const removeFolder = (path: string, remove: (path: string) => Promise<FolderRemoval>, done: string) => {
+    if (!fileActions) return;
+    remove(path).then(
+      (removal) => {
+        if (section === "my-files" && isWithin(folder, path)) setFolder(parentOf(path));
+        const count = removal.ids.length;
+        const contents = count ? ` and ${count === 1 ? "1 file" : `${count} files`} in it` : "";
+        setNotice({
+          text: `${done} “${folderName(path)}”${contents}`,
+          error: false,
+          undo: () => void report(fileActions.onUndoFolder(removal), "Undone"),
+        });
+      },
+      (error) => setNotice({ text: error instanceof Error ? error.message : "Something went wrong.", error: true })
+    );
+  };
 
   const startNewFolder = (parent: string) =>
     fileActions &&
@@ -589,6 +611,17 @@ export function DriveScreen(props: DriveScreenProps) {
                 blocked: (target) => isWithin(target, path) || target === parentOf(path),
                 onPick: async (target) => follow(path, await fileActions.onMoveFolder(path, target)),
               }),
+          },
+          null,
+          {
+            label: "Archive",
+            icon: <Archive className="size-4" />,
+            onSelect: () => removeFolder(path, fileActions.onArchiveFolder, "Archived"),
+          },
+          {
+            label: "Move to trash",
+            icon: <Trash2 className="size-4" />,
+            onSelect: () => removeFolder(path, fileActions.onTrashFolder, "Trashed"),
           },
         ]
       : []),

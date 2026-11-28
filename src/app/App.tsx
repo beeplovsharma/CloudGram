@@ -112,6 +112,9 @@ function Drive({ preferences }: { preferences: Preferences }) {
         onUnarchive: drive.unarchive,
         onDeleteForever: drive.deleteForever,
         onEmptyTrash: drive.emptyTrash,
+        onTrashFolder: drive.trashFolder,
+        onArchiveFolder: drive.archiveFolder,
+        onUndoFolder: drive.undoFolder,
       }}
       onRefresh={drive.load}
       theme={preferences.theme}

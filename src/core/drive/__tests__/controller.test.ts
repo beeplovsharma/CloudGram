@@ -4,6 +4,7 @@ import { AuthError } from "../../ports/telegramAuth";
 import type { LocalFile, StorageChannel } from "../../ports/storage";
 import { SaveCancelled, type FileSaver } from "../../ports/fileSaver";
 import { encodeEntry } from "../catalog";
+import { childFolders } from "../view";
 import { copyName, DriveActionError, DriveController, joinPath, parentOf, partName, sliceSource, SpeedMeter, splitIntoParts } from "../controller";
 
 function localFile(name: string, size: number, type = "text/plain"): LocalFile & { reads: [number, number][] } {
@@ -858,5 +859,53 @@ describe("downloading several files", () => {
     await settled(drive);
     await drive.downloadMany(drive.getState().items.map((item) => item.id));
     expect(drive.getState().downloads).toEqual([]);
+  });
+});
+
+describe("removing folders", () => {
+  async function tree() {
+    const storage = createMemoryStorage();
+    const { drive } = setup(storage);
+    await drive.load();
+    await drive.createFolder("/", "Photos");
+    await drive.createFolder("/Photos", "Empty");
+    drive.upload([localFile("a.jpg", 5)], "/Photos");
+    drive.upload([localFile("b.jpg", 5)], "/Photos/2026");
+    drive.upload([localFile("keep.txt", 5)], "/");
+    await settled(drive);
+    return { drive, storage };
+  }
+  const visibleFolders = (drive: DriveController) =>
+    childFolders(drive.getState().items, drive.getState().folders, "/").map((f) => f.path);
+
+  it("trashes everything inside, at any depth, and the folder goes", async () => {
+    const { drive } = await tree();
+    const removal = await drive.trashFolder("/Photos");
+    expect(removal.ids).toHaveLength(2);
+    const byName = (name: string) => drive.getState().items.find((item) => item.name === name)!;
+    expect(byName("a.jpg").trashed).toBe(true);
+    expect(byName("b.jpg").trashed).toBe(true);
+    expect(byName("keep.txt").trashed).toBeUndefined();
+    expect(visibleFolders(drive)).toEqual([]);
+    // The name is free again.
+    await expect(drive.createFolder("/", "Photos")).resolves.toBe("/Photos");
+  });
+
+  it("undoes, bringing back files and empty folders", async () => {
+    const { drive } = await tree();
+    const removal = await drive.archiveFolder("/Photos");
+    expect(drive.getState().items.filter((item) => item.archived)).toHaveLength(2);
+    await drive.undoFolder(removal);
+    expect(drive.getState().items.some((item) => item.archived)).toBe(false);
+    expect(drive.getState().folders.sort()).toEqual(["/Photos", "/Photos/Empty"]);
+  });
+
+  it("removes an empty folder", async () => {
+    const { drive } = setup();
+    await drive.load();
+    await drive.createFolder("/", "Nothing");
+    const removal = await drive.trashFolder("/Nothing");
+    expect(removal.ids).toEqual([]);
+    expect(drive.getState().folders).toEqual([]);
   });
 });
