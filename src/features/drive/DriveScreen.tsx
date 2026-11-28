@@ -1,6 +1,7 @@
 import "./theme.css";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { LayoutGrid, List } from "lucide-react";
+import type { UploadTask } from "@/core/drive/controller";
 import type {
   DriveItem,
   PinnedFolder,
@@ -15,6 +16,7 @@ import { FolderCards } from "./FolderCards";
 import { sectionLabel } from "./sections";
 import { Sidebar } from "./Sidebar";
 import { TopBar, type NewMenuActions } from "./TopBar";
+import { UploadPanel, type UploadActions } from "./UploadPanel";
 
 export interface DriveScreenProps {
   items: DriveItem[];
@@ -23,6 +25,12 @@ export interface DriveScreenProps {
   pinned: PinnedFolder[];
   storage: StorageUsage;
   newMenu?: NewMenuActions;
+  /** Stores picked or dropped files in `folder`. Leave out to disable uploads. */
+  onUpload?: (files: File[], folder: string) => void;
+  uploads?: UploadTask[];
+  uploadActions?: UploadActions;
+  /** Shown instead of the file list while the catalog loads or fails to. */
+  loadState?: { status: "loading" | "error"; message: string; onRetry?: () => void };
   theme: Theme;
   onThemeChange: (theme: Theme) => void;
   view: ViewMode;
@@ -38,13 +46,16 @@ const VIEWS = [
 ] as const;
 
 export function DriveScreen(props: DriveScreenProps) {
-  const { items, folderPaths, pinned, storage, newMenu = {} } = props;
+  const { items, folderPaths, pinned, storage, newMenu: menu = {} } = props;
+  const { onUpload, uploads = [], uploadActions, loadState } = props;
   const { theme, onThemeChange, view, onViewChange, onLogout } = props;
   const dark = theme === "dark";
   const [section, setSection] = useState<Section>("my-files");
   const [folder, setFolder] = useState(ROOT);
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
 
   const searching = query.trim() !== "";
   const browsing = section === "my-files" && !searching;
@@ -64,6 +75,30 @@ export function DriveScreen(props: DriveScreenProps) {
     setMenuOpen(false);
   };
   const openFolder = (path: string) => open("my-files", path);
+
+  // Files go into the folder being browsed, or the top level from other views.
+  const uploadFolder = browsing ? folder : ROOT;
+  const newMenu: NewMenuActions = onUpload ? { ...menu, onUpload: () => picker.current?.click() } : menu;
+  const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
+  const dropHandlers = onUpload
+    ? {
+        onDragOver: (event: DragEvent) => {
+          if (!carriesFiles(event)) return;
+          event.preventDefault();
+          setDragging(true);
+        },
+        onDragLeave: (event: DragEvent) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+        },
+        onDrop: (event: DragEvent) => {
+          if (!carriesFiles(event)) return;
+          event.preventDefault();
+          setDragging(false);
+          const files = [...event.dataTransfer.files];
+          if (files.length) onUpload(files, uploadFolder);
+        },
+      }
+    : {};
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -86,6 +121,8 @@ export function DriveScreen(props: DriveScreenProps) {
         ? "Trash is empty."
         : section === "starred"
           ? "No starred files."
+          : onUpload
+          ? "No files here yet. Drop files here, or choose New > Upload files."
           : "No files here yet.";
 
   const sidebar = {
@@ -124,7 +161,10 @@ export function DriveScreen(props: DriveScreenProps) {
           newMenu={newMenu}
         />
 
-        <main className="min-h-0 flex-1 overflow-y-auto px-1 pb-4 lg:-ml-4 lg:pr-10 lg:pl-6">
+        <main
+          {...dropHandlers}
+          className={`relative min-h-0 flex-1 overflow-y-auto px-1 pb-4 lg:-ml-4 lg:pr-10 lg:pl-6 ${dragging ? "rounded-[32px] outline-2 outline-dashed outline-(--cg-accent) -outline-offset-4" : ""}`}
+        >
           <div className="mt-6 flex min-h-[46px] items-center justify-between gap-3">
             <h1 className="min-w-0 truncate text-[22px] font-bold tracking-tight">
               {browsing && folder !== ROOT ? (
@@ -177,7 +217,16 @@ export function DriveScreen(props: DriveScreenProps) {
 
           <section aria-label="Files" className={browsing ? "" : "mt-6"}>
             {browsing && <h2 className={LABEL}>{folder === ROOT ? "Recent files" : "Files"}</h2>}
-            {files.length > 0 ? (
+            {loadState && items.length === 0 ? (
+              <div className="cg-panel rounded-[32px] px-6 py-12 text-center text-sm text-(--cg-muted)" role={loadState.status === "error" ? "alert" : "status"}>
+                <p>{loadState.message}</p>
+                {loadState.onRetry && (
+                  <button type="button" onClick={loadState.onRetry} className="mt-3 font-semibold text-(--cg-accent-text) hover:underline">
+                    Try again
+                  </button>
+                )}
+              </div>
+            ) : files.length > 0 ? (
               <FilesView files={files} now={new Date()} />
             ) : (
               <p className="cg-panel rounded-[32px] px-6 py-12 text-center text-sm text-(--cg-muted)">
@@ -187,6 +236,22 @@ export function DriveScreen(props: DriveScreenProps) {
           </section>
         </main>
       </div>
+
+      {onUpload && (
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(event) => {
+            const files = [...(event.target.files ?? [])];
+            // Cleared so that picking the same file again still fires a change.
+            event.target.value = "";
+            if (files.length) onUpload(files, uploadFolder);
+          }}
+        />
+      )}
+      {uploadActions && <UploadPanel uploads={uploads} {...uploadActions} />}
     </div>
   );
 }

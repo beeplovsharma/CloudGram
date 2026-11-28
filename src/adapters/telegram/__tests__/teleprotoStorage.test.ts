@@ -1,0 +1,224 @@
+/**
+ * Runs the storage adapter against a stand-in client, using the library's real
+ * request and response types. Nothing here contacts Telegram.
+ */
+import { describe, expect, it, vi } from "vitest";
+import { Api, helpers, type TelegramClient } from "teleproto";
+import type { ByteSource } from "@/core/ports/storage";
+import { createTeleprotoStorage, MAX_FILE_PARTS, sentMessageId, UPLOAD_PART_BYTES } from "../teleprotoStorage";
+
+const CHANNEL_ID = "777";
+const KB = 1024;
+
+const channel = () =>
+  new Api.Channel({
+    id: helpers.returnBigInt(777),
+    accessHash: helpers.returnBigInt(99),
+    title: "CloudGram Storage",
+    creator: true,
+    broadcast: true,
+    photo: new Api.ChatPhotoEmpty(),
+    date: 0,
+  });
+
+const telegramError = (errorMessage: string, seconds?: number) =>
+  Object.assign(new Error(errorMessage), { errorMessage, seconds });
+
+/** Echoes a sent message's random id back with message id `id`. */
+const sentAs = (id: number, request: any) =>
+  new Api.Updates({
+    updates: [new Api.UpdateMessageID({ id, randomId: request.randomId })],
+    users: [],
+    chats: [],
+    date: 0,
+    seq: 0,
+  });
+
+function setup(invoke: (request: any) => unknown = () => true) {
+  const requests: any[] = [];
+  const client = {
+    invoke: vi.fn(async (request: any) => {
+      requests.push(request);
+      return invoke(request);
+    }),
+    getDialogs: vi.fn(async () => [{ entity: channel() }]),
+  };
+  const sleep = vi.fn(async () => {});
+  const storage = createTeleprotoStorage(async () => client as unknown as TelegramClient, CHANNEL_ID, { sleep });
+  return { storage, client, requests, sleep };
+}
+
+function source(size: number): ByteSource & { reads: [number, number][] } {
+  const reads: [number, number][] = [];
+  return {
+    size,
+    reads,
+    read: async (offset, length) => {
+      reads.push([offset, length]);
+      return new Uint8Array(length).fill(offset / UPLOAD_PART_BYTES);
+    },
+  };
+}
+
+const respond = (request: any) => (request instanceof Api.messages.SendMedia ? sentAs(41, request) : true);
+
+describe("uploading a part", () => {
+  it("sends a small file in parts, then posts it as a document", async () => {
+    const { storage, requests } = setup(respond);
+    const progress: number[] = [];
+    const id = await storage.files.uploadPart({
+      name: "notes.txt",
+      type: "text/plain",
+      source: source(1200 * KB),
+      onProgress: (sent) => progress.push(sent),
+    });
+    expect(id).toBe(41);
+
+    const parts = requests.filter((r) => r instanceof Api.upload.SaveFilePart);
+    expect(parts.map((p) => p.filePart).sort()).toEqual([0, 1, 2]);
+    expect(parts.map((p) => p.bytes.length).sort((a, b) => a - b)).toEqual([176 * KB, 512 * KB, 512 * KB]);
+    expect(new Set(parts.map((p) => String(p.fileId))).size).toBe(1);
+    expect(progress.at(-1)).toBe(1200 * KB);
+
+    const send = requests.at(-1);
+    expect(send).toBeInstanceOf(Api.messages.SendMedia);
+    expect(send.peer).toMatchObject({ className: "InputPeerChannel" });
+    expect(String(send.peer.accessHash)).toBe("99");
+    expect(send.media).toMatchObject({ forceFile: true, mimeType: "text/plain" });
+    expect(send.media.file).toBeInstanceOf(Api.InputFile);
+    expect(send.media.file).toMatchObject({ parts: 3, name: "notes.txt" });
+    expect(send.media.attributes[0]).toMatchObject({ fileName: "notes.txt" });
+  });
+
+  it("uses big-file parts above 10 MB and reads only one part at a time", async () => {
+    const { storage, requests } = setup(respond);
+    const file = source(11 * 1024 * KB);
+    await storage.files.uploadPart({ name: "big.bin", type: "", source: file });
+    const parts = requests.filter((r) => r instanceof Api.upload.SaveBigFilePart);
+    expect(parts).toHaveLength(22);
+    expect(parts.every((p) => p.fileTotalParts === 22)).toBe(true);
+    expect(file.reads.every(([, length]) => length <= UPLOAD_PART_BYTES)).toBe(true);
+    const send = requests.at(-1);
+    expect(send.media.file).toBeInstanceOf(Api.InputFileBig);
+    expect(send.media.mimeType).toBe("application/octet-stream");
+  });
+
+  it("refuses parts larger than one message can hold", async () => {
+    const { storage } = setup(respond);
+    await expect(
+      storage.files.uploadPart({ name: "x", type: "", source: source(UPLOAD_PART_BYTES * MAX_FILE_PARTS + 1) })
+    ).rejects.toThrow();
+  });
+
+  it("waits out a short rate limit and resends the part", async () => {
+    let failed = false;
+    const { storage, sleep, requests } = setup((request) => {
+      if (request instanceof Api.upload.SaveFilePart && !failed) {
+        failed = true;
+        throw telegramError("FLOOD_WAIT_3", 3);
+      }
+      return respond(request);
+    });
+    await storage.files.uploadPart({ name: "a", type: "", source: source(10) });
+    expect(sleep).toHaveBeenCalledWith(4000, expect.anything());
+    expect(requests.filter((r) => r instanceof Api.upload.SaveFilePart)).toHaveLength(2);
+  });
+
+  it("reports a long rate limit instead of waiting", async () => {
+    const { storage, sleep } = setup(() => {
+      throw telegramError("FLOOD_WAIT_600", 600);
+    });
+    await expect(storage.files.uploadPart({ name: "a", type: "", source: source(10) })).rejects.toMatchObject({
+      code: "wait",
+      waitSeconds: 600,
+    });
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("stops sending parts once cancelled", async () => {
+    const abort = new AbortController();
+    const { storage, requests } = setup((request) => {
+      if (request instanceof Api.upload.SaveFilePart && request.filePart === 1) abort.abort(new Error("cancelled"));
+      return respond(request);
+    });
+    await expect(
+      storage.files.uploadPart({ name: "a", type: "", source: source(5 * 1024 * KB), signal: abort.signal })
+    ).rejects.toThrow("cancelled");
+    expect(requests.filter((r) => r instanceof Api.upload.SaveFilePart).length).toBeLessThan(10);
+    expect(requests.some((r) => r instanceof Api.messages.SendMedia)).toBe(false);
+  });
+});
+
+describe("the catalog log", () => {
+  it("appends plain text without formatting or link previews", async () => {
+    const { storage, requests } = setup((request) => sentAs(12, request));
+    const text = 'cloudgram/1 {"name":"*not bold*_x_"}';
+    expect(await storage.log.append(text)).toBe(12);
+    expect(requests[0]).toBeInstanceOf(Api.messages.SendMessage);
+    expect(requests[0]).toMatchObject({ message: text, noWebpage: true, silent: true });
+  });
+
+  it("reads newer text messages oldest first, across pages", async () => {
+    const message = (id: number, text: string, media = false) =>
+      new Api.Message({
+        id,
+        peerId: new Api.PeerChannel({ channelId: helpers.returnBigInt(777) }),
+        date: 0,
+        message: text,
+        media: media ? new Api.MessageMediaDocument({}) : undefined,
+      });
+    const pages: Record<number, Api.Message[]> = {
+      0: [message(205, "e5"), ...Array.from({ length: 99 }, (_, i) => message(204 - i, i === 0 ? "e4" : "", true))],
+      106: [message(105, "e3"), message(104, "e2")],
+      104: [],
+    };
+    const { storage, requests } = setup((request) => {
+      return new Api.messages.ChannelMessages({
+        pts: 0,
+        count: 0,
+        messages: pages[request.offsetId],
+        chats: [],
+        users: [],
+        topics: [],
+      });
+    });
+    const seen = [];
+    for await (const entry of storage.log.readAfter(100)) seen.push(entry);
+    expect(seen).toEqual([
+      { messageId: 104, text: "e2" },
+      { messageId: 105, text: "e3" },
+      { messageId: 205, text: "e5" },
+    ]);
+    expect(requests.every((r) => r.minId === 100)).toBe(true);
+  });
+});
+
+describe("deleting", () => {
+  it("deletes in batches of 100", async () => {
+    const { storage, requests } = setup(() => new Api.messages.AffectedMessages({ pts: 0, ptsCount: 0 }));
+    await storage.files.deleteMessages(Array.from({ length: 150 }, (_, i) => i + 1));
+    expect(requests.map((r) => r.id.length)).toEqual([100, 50]);
+    expect(requests[0].channel).toMatchObject({ className: "InputChannel" });
+  });
+});
+
+describe("sentMessageId", () => {
+  it("matches the random id among other updates", () => {
+    const randomId = helpers.generateRandomLong(true);
+    const updates = new Api.Updates({
+      updates: [
+        new Api.UpdateMessageID({ id: 1, randomId: helpers.returnBigInt(5) }),
+        new Api.UpdateMessageID({ id: 2, randomId }),
+      ],
+      users: [],
+      chats: [],
+      date: 0,
+      seq: 0,
+    });
+    expect(sentMessageId(updates, randomId)).toBe(2);
+  });
+
+  it("fails when Telegram does not say", () => {
+    expect(() => sentMessageId(new Api.UpdatesTooLong(), helpers.returnBigInt(1))).toThrow();
+  });
+});

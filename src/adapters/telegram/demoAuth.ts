@@ -1,5 +1,7 @@
 import { AuthError, type SentCode, type SignInResult, type TelegramAuth } from "@/core/ports/telegramAuth";
 import type { AuthStep } from "@/core/auth/controller";
+import type { StorageChannel } from "@/core/ports/storage";
+import { createMemoryStorage } from "@/adapters/memory/memoryStorage";
 
 export const DEMO_CODE = "12345";
 export const DEMO_PASSWORD = "demo";
@@ -30,6 +32,7 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
 export function createDemoAuth({ delayMs = 500, qrScanMs = 6000 } = {}): TelegramAuth {
   let session = "";
   let passwordNeeded = false;
+  let storage: StorageChannel | undefined;
   const finish = () => {
     session = "demo-session";
   };
@@ -67,6 +70,8 @@ export function createDemoAuth({ delayMs = 500, qrScanMs = 6000 } = {}): Telegra
       await pause(delayMs);
       return "demo-channel";
     },
+    // Uploads look real but last only until the page reloads.
+    openStorage: () => (storage ??= createMemoryStorage({ bytesPerSecond: 8 * 1024 * 1024 })),
     exportSession: () => session,
     async signOut() {
       await pause(delayMs);

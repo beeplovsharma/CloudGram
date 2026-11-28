@@ -1,3 +1,5 @@
+import type { StorageChannel } from "./storage";
+
 /** Where Telegram delivered the login code. */
 export type CodeDelivery = "app" | "email" | "sms" | "call" | "other";
 
@@ -46,6 +48,8 @@ export class AuthError extends Error {
 
 /** Signing in to Telegram. Every failure is thrown as an AuthError. */
 export interface TelegramAuth {
+  /** The storage channel of the signed-in user, over this connection. */
+  openStorage(channelId: string): StorageChannel;
   /**
    * Restores a saved session. Resolves to false when there is none or Telegram
    * no longer accepts it. Throws when Telegram cannot be reached.

@@ -2,7 +2,7 @@
 
 A personal cloud drive that stores files in your own Telegram channel. Web app first.
 
-**Status:** sign-in is built. Listing and transferring files is not.
+**Status:** sign-in, listing and uploading are built. Downloading is not.
 
 ## Run
 
@@ -31,6 +31,30 @@ asks for the password `demo`.
   Do not add third-party scripts.
 - Not supported: setting up a Telegram login email, and creating new accounts.
 
+## Files
+
+Everything lives in the storage channel, so any device signed in to the
+account sees the same drive.
+
+- **Catalog:** an append-only log of text messages, one per change, such as
+  `cloudgram/1 {"op":"add","id":…,"name":…,"parts":[{"msg":7,"size":…}]}`.
+  Replaying the log gives the drive (`src/core/drive/catalog.ts`). Entries are
+  never edited, so a change costs one message however large the library is.
+  Other messages and unknown operations are skipped.
+- **Uploads:** the bytes are sent first, as document messages, and then one
+  catalog entry names them. A file that hasn't been named in the catalog isn't
+  in the drive, so if an upload fails or is cancelled, the parts it already
+  sent are deleted (`src/core/drive/controller.ts`).
+- **Large files:** an account without Premium can send 2000 MB per message
+  (4000 parts of 512 KB). Larger files are split into `name.001`, `name.002`,
+  and so on. Parts are read from disk one at a time, four in flight, so memory
+  use stays flat. The library's own `uploadFile` would read a browser file
+  into memory whole (`src/adapters/telegram/teleprotoStorage.ts`).
+- Uploads run one file at a time. Short Telegram rate limits (up to 60 s) are
+  waited out; longer ones fail the upload, and it can be retried. Closing the
+  tab mid-upload asks for confirmation.
+- Demo mode keeps uploads in memory until the page reloads.
+
 ## Layout
 
     src/app/        startup and preferences; chooses the adapters
@@ -44,9 +68,11 @@ adapter.
 
 ## Next
 
-1. Append-only change log for the file catalog, with snapshots, so the cost of
-   one change does not grow with the size of the library.
-2. Uploads and downloads, including files of 2 GB or more.
+1. Downloads, joining split parts back together (`FileSaver` port exists).
+2. Catalog snapshots, so startup doesn't replay the whole log. Today it pages
+   through the channel's full history, file messages included.
+3. More catalog operations: rename, move, trash, star, new folder.
+4. Picking up changes from other devices without a reload.
 
 ## Reference
 

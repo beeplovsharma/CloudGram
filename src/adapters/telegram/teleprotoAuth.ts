@@ -8,6 +8,7 @@ import {
   type TelegramAuth,
 } from "@/core/ports/telegramAuth";
 import { toAuthError } from "./errors";
+import { createTeleprotoStorage } from "./teleprotoStorage";
 
 export const CHANNEL_TITLE = "CloudGram Storage";
 const CHANNEL_ABOUT = "Files stored by CloudGram. Deleting this channel deletes them.";
@@ -79,6 +80,13 @@ export function createTeleprotoAuth(
   }
 
   return {
+    openStorage: (channelId) =>
+      createTeleprotoStorage(async () => {
+        // Only the signed-in client: a fresh one would have no account.
+        if (!client) throw new AuthError("session-expired");
+        return attempt(() => connected());
+      }, channelId),
+
     resume: (session) =>
       attempt(async () => {
         await discard();

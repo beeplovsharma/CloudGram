@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SecretStore } from "../../ports/secretStore";
+import type { StorageChannel } from "../../ports/storage";
 import { AuthError, type SignInResult, type TelegramAuth } from "../../ports/telegramAuth";
 import {
   AuthController,
@@ -31,6 +32,7 @@ function fakeTelegram(over: Partial<TelegramAuth> = {}) {
     checkPassword: vi.fn(async () => {}),
     signInWithQr: vi.fn(async (): Promise<SignInResult> => "signed-in"),
     ensureStorageChannel: vi.fn(async () => "42"),
+    openStorage: vi.fn((): StorageChannel => ({ log: {} as never, files: {} as never })),
     exportSession: vi.fn(() => "session-string"),
     signOut: vi.fn(async () => {}),
     close: vi.fn(async () => {}),

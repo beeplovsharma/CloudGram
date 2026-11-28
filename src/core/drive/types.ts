@@ -12,6 +12,16 @@ export interface DriveItem {
   owner?: string;
   starred?: boolean;
   trashed?: boolean;
+  /** MIME type, or "" when unknown. */
+  type?: string;
+  /** The messages holding the bytes, in order. Absent for sample files. */
+  parts?: StoredPart[];
+}
+
+/** One message in the storage channel holding part of a file. */
+export interface StoredPart {
+  messageId: number;
+  size: number;
 }
 
 export interface FolderSummary {

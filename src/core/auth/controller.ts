@@ -5,6 +5,7 @@
  *                     └──────── qr ───────┘
  */
 import type { SecretStore } from "../ports/secretStore";
+import type { StorageChannel } from "../ports/storage";
 import {
   AuthError,
   type ApiCredentials,
@@ -91,6 +92,13 @@ export class AuthController {
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  };
+
+  /** The storage channel of the signed-in user. Only once the step is "ready". */
+  openStorage = (): StorageChannel => {
+    const { step, channelId } = this.state;
+    if (step !== "ready" || !channelId) throw new AuthError("unknown", undefined, "not signed in");
+    return this.telegram.openStorage(channelId);
   };
 
   /** Restores a saved login. Safe to call more than once. */
