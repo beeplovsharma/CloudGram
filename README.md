@@ -90,22 +90,26 @@ encrypted vault.
 <img src=".github/screenshots/phone-select.png" width="24%" alt="Selecting files on a phone">
 </div>
 
-## 📦 Install
+## 📥 Downloads
 
-Download the latest installers from the
-[releases page](https://github.com/beeplovsharma/CloudGram/releases).
+Latest release: [**v0.1.0**](https://github.com/beeplovsharma/CloudGram/releases/tag/v0.1.0) · Pre-compiled installers for macOS, Windows, Linux and Android:
 
-| Platform | How | Notes |
-| :--- | :--- | :--- |
-| **Web** | Run it locally or host the `dist/` folder | Works in Chrome, Edge, Safari and Firefox |
-| **macOS** (Apple Silicon and Intel) | `CloudGram_<version>_universal.dmg` | Not yet signed: see [below](#macos) |
-| **Windows** 10 and 11 | `CloudGram_<version>_x64-setup.exe` or `.msi` | Not yet signed: see [below](#windows) |
-| **Linux** (x86_64) | `.AppImage`, `.deb` or `.rpm` | |
-| **Android** 7+ | `CloudGram_<version>_android.apk` | Preview: see [below](#android) |
-| **iOS** | Planned | Needs an Apple developer account to install on a phone |
+| OS | Package Format | Direct Download | Architecture / Compatibility | Size (MB) |
+| :--- | :--- | :--- | :--- | ---: |
+| **Windows** | Setup installer (`.exe`) | [**CloudGram_0.1.0_x64-setup.exe**](https://github.com/beeplovsharma/CloudGram/releases/download/v0.1.0/CloudGram_0.1.0_x64-setup.exe) | x64, Windows 10 / 11 | 4.6 |
+| **Windows** | MSI package (`.msi`) | [**CloudGram_0.1.0_x64_en-US.msi**](https://github.com/beeplovsharma/CloudGram/releases/download/v0.1.0/CloudGram_0.1.0_x64_en-US.msi) | x64, Windows 10 / 11 | 6.2 |
+| **macOS** | Universal disk image (`.dmg`) | [**CloudGram_0.1.0_universal.dmg**](https://github.com/beeplovsharma/CloudGram/releases/download/v0.1.0/CloudGram_0.1.0_universal.dmg) | Apple Silicon and Intel x64 | 12.5 |
+| **Linux** | AppImage (`.AppImage`) | [**CloudGram_0.1.0_amd64.AppImage**](https://github.com/beeplovsharma/CloudGram/releases/download/v0.1.0/CloudGram_0.1.0_amd64.AppImage) | Portable, x86_64 | 85.7 |
+| **Linux** | Debian / Ubuntu (`.deb`) | [**CloudGram_0.1.0_amd64.deb**](https://github.com/beeplovsharma/CloudGram/releases/download/v0.1.0/CloudGram_0.1.0_amd64.deb) | x86_64 / amd64 | 7.8 |
+| **Linux** | Fedora / openSUSE (`.rpm`) | [**CloudGram-0.1.0-1.x86_64.rpm**](https://github.com/beeplovsharma/CloudGram/releases/download/v0.1.0/CloudGram-0.1.0-1.x86_64.rpm) | x86_64 / amd64 | 7.8 |
+| **Android** | APK (`.apk`) | [**CloudGram_0.1.0_android.apk**](https://github.com/beeplovsharma/CloudGram/releases/download/v0.1.0/CloudGram_0.1.0_android.apk) | Android 7+ · Preview | 50.7 |
+| **iOS** | Not available | — | Planned | — |
 
-This desktop release has no signed updater artifacts, so download new desktop
-versions from the releases page to update.
+Desktop installers are not code-signed. This release has no signed updater
+artifacts, so download future desktop versions from the releases page.
+
+The web app runs in Chrome, Edge, Safari and Firefox; see [Web](#web) for
+local setup and hosting instructions.
 
 ### Web
 
