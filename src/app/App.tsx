@@ -11,6 +11,7 @@ import { fromBrowserFile } from "@/adapters/browser/localFile";
 import { receivesShares, takeSharedFiles } from "@/adapters/browser/sharedFiles";
 import { keepOnlyOrigins, pickFilesToUpload, reopenFile, reopensFiles } from "@/adapters/browser/reopenFiles";
 import { rememberDrop } from "@/adapters/browser/fileHandles";
+import { keepsTransfersGoing, reportTransfers } from "@/adapters/browser/androidTransfers";
 import type { LocalFile } from "@/core/ports/storage";
 import { buildSampleDrive } from "@/adapters/sample/sampleDrive";
 import { DEMO_NOTICES } from "@/adapters/telegram/demoAuth";
@@ -180,6 +181,25 @@ function Drive({ preferences }: { preferences: Preferences }) {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [uploading]);
+  // Android: while files move, the app keeps them at full speed in the background, with a notification.
+  // Told at once when the count changes; progress at most every couple of seconds.
+  const lastReport = useRef({ count: 0, at: 0 });
+  useEffect(() => {
+    if (!keepsTransfersGoing) return;
+    const uploads = state.uploads.filter((t) => t.status === "queued" || t.status === "uploading" || t.status === "saving");
+    const downloads = state.downloads.filter((t) => t.status === "queued" || t.status === "downloading");
+    const count = uploads.length + downloads.length;
+    const now = Date.now();
+    if (count === lastReport.current.count && (count === 0 || now - lastReport.current.at < 2000)) return;
+    lastReport.current = { count, at: now };
+    reportTransfers({
+      uploads: uploads.length,
+      downloads: downloads.length,
+      doneBytes: uploads.reduce((sum, t) => sum + t.sentBytes, 0) + downloads.reduce((sum, t) => sum + t.receivedBytes, 0),
+      totalBytes: [...uploads, ...downloads].reduce((sum, t) => sum + t.size, 0),
+    });
+  }, [state.uploads, state.downloads]);
+  useEffect(() => () => reportTransfers({ uploads: 0, downloads: 0, doneBytes: 0, totalBytes: 0 }), []);
 
   const items = state.items;
   const loadState =

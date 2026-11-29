@@ -323,8 +323,14 @@ npm run app:build  # desktop installer for this OS
 ```
 
 The Android project is generated, not kept in the repo. After
-`npx tauri android init`, run `node scripts/android-share.mjs` to add
-Share → CloudGram (CI does this too).
+`npx tauri android init`, run `node scripts/android-patch.mjs` to add
+CloudGram's own Android code: Share → CloudGram, and transfers that keep their
+speed in the background (CI does this too).
+
+CI builds every app for a version tag. To build only some, run the Release
+workflow by hand and tick them, or push to a `ci/…` branch with the apps in the
+commit message: `[android]`, `[macos]`, `[windows]`, `[linux]` or `[desktop]`
+(all three computers). A message naming none builds them all.
 
 ```
 src/core/       pure logic and interfaces: no React, no Telegram
