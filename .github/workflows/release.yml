@@ -53,9 +53,9 @@ jobs:
             args: ""
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -114,7 +114,7 @@ jobs:
             }'
 
       - name: Keep the installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: CloudGram-${{ runner.os }}
           path: installers
@@ -126,14 +126,14 @@ jobs:
     # After the desktop builds, so the draft release already exists to add the APK to.
     needs: desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -149,10 +149,16 @@ jobs:
       - run: npm ci
 
       - name: Build the APK
-        env:
-          # The runner comes with the Android SDK and NDK.
-          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
+          set -euo pipefail
+          # The runner comes with the Android SDK and NDK; the newest NDK, else install one.
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_HOME" ] || [ ! -d "$NDK_HOME" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" > /dev/null
+            NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+          export NDK_HOME
+          echo "NDK: $NDK_HOME"
           npx tauri android init --ci
           # Phones round icons themselves: the full-bleed one.
           npx tauri icon src-tauri/icon-source/icon-mobile.png
@@ -185,7 +191,7 @@ jobs:
           rm -f release.jks aligned.apk
 
       - name: Keep the APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: CloudGram-Android
           path: CloudGram_*_android.apk
