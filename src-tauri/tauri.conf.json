@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "CloudGram",
-  "version": "0.1.0",
+  "version": "../package.json",
   "identifier": "app.cloudgram.drive",
   "build": {
     "frontendDist": "../dist",
@@ -41,6 +41,18 @@
       "debugApplicationIdSuffix": ".debug"
     },
     "category": "Productivity",
-    "shortDescription": "Your files, stored in your own Telegram channel."
+    "shortDescription": "Your files, stored in your own Telegram channel.",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0RTA1QUVDNjk2RTI2MzcKUldRM0ptNXA3RnJneFAvWGtSNXZVclBUQUk0L2JyN3BmSWIrNUY1L3d4MXdYSlFxdjRSbUlDM1MK",
+      "endpoints": [
+        "https://github.com/beeplovsharma/CloudGram/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

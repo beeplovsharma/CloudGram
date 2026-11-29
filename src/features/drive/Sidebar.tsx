@@ -8,6 +8,14 @@ import type { FileKind, PinnedFolder, Section, StorageUsage } from "@/core/drive
 import { formatSize } from "@/core/drive/view";
 import { SECTIONS } from "./sections";
 
+export interface AppVersionInfo {
+  version: string | null;
+  checking: boolean;
+  /** "You're up to date", or what went wrong; null otherwise. */
+  status: string | null;
+  onCheck: () => void;
+}
+
 interface SidebarProps {
   section: Section;
   folder: string;
@@ -16,6 +24,8 @@ interface SidebarProps {
   onSection: (section: Section) => void;
   onFolder: (path: string) => void;
   onLogout?: () => void;
+  /** The desktop app's version, and checking for a newer one. */
+  app?: AppVersionInfo;
   /** Narrowed to icons. Only the desktop sidebar collapses; leave out elsewhere. */
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
@@ -33,7 +43,7 @@ const ACTIVE = "font-semibold text-(--cg-accent-text)";
 // Hover inside the list is a highlight gliding between items (see useGlide).
 
 export function Sidebar(props: SidebarProps) {
-  const { section, folder, pinned, storage, onSection, onFolder, onLogout, className = "" } = props;
+  const { section, folder, pinned, storage, onSection, onFolder, onLogout, app, className = "" } = props;
   const { collapsed = false, onCollapsedChange } = props;
   /** Text that fades out as the sidebar narrows. It stays in place, so names are still read out. */
   const fade = `transition-opacity duration-200 ${collapsed ? "opacity-0" : "opacity-100"}`;
@@ -173,6 +183,18 @@ export function Sidebar(props: SidebarProps) {
           <LogOut className="size-[17px] shrink-0" strokeWidth={1.8} />
           <span className={fade}>Log out</span>
         </button>
+      )}
+      {app && (
+        <p className={`mt-1 truncate px-3.5 text-[11px] text-(--cg-faint) ${fade}`} aria-hidden={collapsed}>
+          CloudGram {app.version ?? ""} ·{" "}
+          {app.status ? (
+            <span role="status">{app.status}</span>
+          ) : (
+            <button type="button" onClick={app.onCheck} disabled={app.checking} className="hover:text-(--cg-text) hover:underline disabled:no-underline">
+              {app.checking ? "Checking…" : "Check for updates"}
+            </button>
+          )}
+        </p>
       )}
     </m.aside>
   );
