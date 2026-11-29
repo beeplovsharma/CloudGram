@@ -1,0 +1,198 @@
+# Builds every app: macOS (universal), Windows, Linux and Android.
+#
+# - Pushing a tag such as v0.1.0 builds them all into a DRAFT pre-release with
+#   every installer attached. Nothing is public until you publish the draft.
+# - Running it by hand (Actions → Release → Run workflow) builds them all and
+#   keeps the installers as run artifacts, without making a release.
+#
+# Signing, once you have it, comes from repository secrets:
+#   Android: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS
+#            (without them the APK is signed with a throwaway key: it installs,
+#            but a later build signed with the real key can't update it)
+#   macOS:   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#            APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID (see the commented lines below)
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Set only when building from a tag: then a draft release is made.
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (universal)
+            os: macos-latest
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
+          - name: Windows
+            os: windows-latest
+            rust-targets: ""
+            args: ""
+          - name: Linux
+            os: ubuntu-22.04
+            rust-targets: ""
+            args: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - run: npm ci
+
+      - name: Test
+        if: runner.os == 'Linux'
+        run: npm test
+
+      - name: Build
+        id: tauri
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # macOS signing and notarization: uncomment once the secrets exist.
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: ${{ env.RELEASE_TAG }}
+          releaseName: CloudGram ${{ env.RELEASE_TAG }}
+          releaseBody: See the README for installing. These builds are not signed yet.
+          releaseDraft: true
+          prerelease: true
+          args: ${{ matrix.args }}
+
+      - name: Collect the installers
+        shell: bash
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+        run: |
+          mkdir -p installers
+          node -e '
+            const fs = require("fs"), path = require("path");
+            for (const file of JSON.parse(process.env.ARTIFACT_PATHS)) {
+              fs.cpSync(file, path.join("installers", path.basename(file)), { recursive: true });
+            }'
+
+      - name: Keep the installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: CloudGram-${{ runner.os }}
+          path: installers
+          if-no-files-found: error
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    # After the desktop builds, so the draft release already exists to add the APK to.
+    needs: desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      - name: Build the APK
+        env:
+          # The runner comes with the Android SDK and NDK.
+          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          npx tauri android init --ci
+          # Phones round icons themselves: the full-bleed one.
+          npx tauri icon src-tauri/icon-source/icon-mobile.png
+          npx tauri android build --apk
+
+      - name: Sign the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          unsigned=$(find src-tauri/gen/android -name '*-release-unsigned.apk' | head -1)
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > release.jks
+          else
+            echo "::warning::No Android signing key in the secrets: signing with a throwaway key."
+            KEYSTORE_PASSWORD=throwaway-$RANDOM$RANDOM
+            KEY_ALIAS=cloudgram
+            keytool -genkeypair -keystore release.jks -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" -dname "CN=CloudGram"
+          fi
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          "$tools/zipalign" -f -p 4 "$unsigned" aligned.apk
+          "$tools/apksigner" sign --ks release.jks --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" --key-pass "pass:$KEYSTORE_PASSWORD" \
+            --out "CloudGram_${version}_android.apk" aligned.apk
+          "$tools/apksigner" verify "CloudGram_${version}_android.apk"
+          rm -f release.jks aligned.apk
+
+      - name: Keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CloudGram-Android
+          path: CloudGram_*_android.apk
+          if-no-files-found: error
+
+      - name: Add it to the draft release
+        if: env.RELEASE_TAG != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          draft: true
+          prerelease: true
+          files: CloudGram_*_android.apk

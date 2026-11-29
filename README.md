@@ -8,14 +8,16 @@
 A fast, private file drive that keeps everything in a Telegram channel only you can see. No servers, no sign-up, no storage plan.
 
 [![Web](https://img.shields.io/badge/Web-any%20modern%20browser-0EA5E9?style=for-the-badge&logo=googlechrome&logoColor=white)](#web)
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-111111?style=for-the-badge&logo=apple&logoColor=white)](#macos)
-[![Windows](https://img.shields.io/badge/Windows-build%20from%20source-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#windows-and-linux)
-[![Linux](https://img.shields.io/badge/Linux-build%20from%20source-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#windows-and-linux)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2B%20Intel-111111?style=for-the-badge&logo=apple&logoColor=white)](#macos)
+[![Windows](https://img.shields.io/badge/Windows-10%2B-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#windows)
+[![Linux](https://img.shields.io/badge/Linux-x86__64-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#linux)
+[![Android](https://img.shields.io/badge/Android-preview-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#android)
 <br>
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-FFC131?style=for-the-badge&logo=tauri&logoColor=black)](https://tauri.app)
 [![Vite](https://img.shields.io/badge/Vite-7-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vite.dev)
+[![Release](https://img.shields.io/github/v/release/beeplovsharma/CloudGram?include_prereleases&style=for-the-badge&logo=github&color=1F883D)](https://github.com/beeplovsharma/CloudGram/releases)
 [![Stars](https://img.shields.io/github/stars/beeplovsharma/CloudGram?style=for-the-badge&logo=github&color=1F883D)](https://github.com/beeplovsharma/CloudGram/stargazers)
 
 [Features](#-features) •
@@ -74,7 +76,7 @@ encrypted vault.
 - Downloads write straight to disk as they arrive (desktop app, Chrome and Edge), so even 20 GB files use almost no memory
 
 **Everywhere**
-- **Desktop app** for macOS (Windows and Linux build from the same code), plus any modern browser
+- **Apps** for macOS, Windows, Linux and Android (preview), plus any modern browser
 - **Phone-ready**: tap and hold to select, ⋮ menus, a floating + button, swipe between photos; installable as an app from the browser
 - Dark and light themes, sign-in by phone number or **QR code**
 
@@ -92,13 +94,44 @@ encrypted vault.
 
 ## 📦 Install
 
-| Platform | How | Notes |
+Download the latest build from the **[releases page](https://github.com/beeplovsharma/CloudGram/releases)**.
+
+| Platform | File | Notes |
 | :--- | :--- | :--- |
-| **Web** | Run it locally or host the `dist/` folder | Works in Chrome, Edge, Safari and Firefox |
-| **macOS** (Apple Silicon) | `CloudGram_<version>_aarch64.dmg` | Not yet signed: see [below](#macos) |
-| **Windows** | Build on Windows with `npm run app:build` | `.msi` and `.exe` installers |
-| **Linux** | Build on Linux with `npm run app:build` | `.deb`, `.rpm` and `.AppImage` |
-| **Android / iOS** | Planned | Same code, through Tauri's mobile support |
+| **macOS** (Apple Silicon and Intel) | `CloudGram_<version>_universal.dmg` | Not signed yet: see [below](#macos) |
+| **Windows** 10 and 11 | `CloudGram_<version>_x64-setup.exe` or `.msi` | Not signed yet: see [below](#windows) |
+| **Linux** (x86_64) | `.AppImage`, `.deb` or `.rpm` | |
+| **Android** 7+ | `CloudGram_<version>_android.apk` | Preview: see [below](#android) |
+| **Web** | Run it or host it yourself | Any modern browser: see [below](#web) |
+| **iOS** | Planned | Needs an Apple developer account to install on a phone |
+
+### macOS
+
+Open the `.dmg` and drag CloudGram into Applications. The app isn't signed
+with an Apple Developer ID yet, so macOS blocks it the first time. Right-click
+it and choose **Open**, or clear the quarantine flag once:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/CloudGram.app
+```
+
+### Windows
+
+Run the `-setup.exe` (or the `.msi`). Until the app is signed, SmartScreen
+says *"Windows protected your PC"*: choose **More info → Run anyway**.
+
+### Linux
+
+- **AppImage:** `chmod +x CloudGram_*.AppImage`, then run it.
+- **Debian / Ubuntu:** `sudo apt install ./CloudGram_*_amd64.deb`
+- **Fedora / openSUSE:** `sudo dnf install ./CloudGram-*.x86_64.rpm`
+
+### Android
+
+Download the `.apk` on your phone and open it. Android asks once to allow
+installing apps from your browser or file manager. The Android app is a
+preview: it's the same app as the desktop one, but it hasn't been tuned for
+phones beyond what the web app already does.
 
 ### Web
 
@@ -112,26 +145,14 @@ npm run dev          # http://localhost:5173
 To host it, run `npm run build` and serve the `dist/` folder from any static
 host over HTTPS. There is no backend to deploy.
 
-### macOS
+### Building the apps yourself
 
-Build the app with `npm run app:build`. It lands in
-`src-tauri/target/release/bundle/` as `CloudGram.app` and a `.dmg`. Open the
-`.dmg` and drag CloudGram into Applications.
-
-The app isn't signed with an Apple Developer ID yet, so macOS blocks it the
-first time. Right-click it and choose **Open**, or clear the quarantine flag
-once:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/CloudGram.app
-```
-
-### Windows and Linux
-
-Install [Rust](https://rustup.rs) and
-[Tauri's prerequisites](https://tauri.app/start/prerequisites/) for your
-system, then run `npm install` and `npm run app:build` on that system. The
-installers appear in `src-tauri/target/release/bundle/`.
+`npm run app:build` builds the installer for the system you're on, into
+`src-tauri/target/release/bundle/`. It needs [Rust](https://rustup.rs) and
+[Tauri's prerequisites](https://tauri.app/start/prerequisites/) for that
+system. Every platform at once is built by
+[`.github/workflows/release.yml`](.github/workflows/release.yml): push a tag
+such as `v0.1.0` and it makes a draft release with all the installers.
 
 ## 🚀 Getting started
 
@@ -286,8 +307,9 @@ swap the Telegram library or add a platform, write a new adapter.
 
 ## 🗺️ Roadmap
 
-- [ ] Signed and notarized macOS releases, and Windows/Linux builds in CI
-- [ ] Android and iOS apps
+- [x] Desktop and Android builds for every release, in CI
+- [ ] Signed and notarized macOS and Windows releases
+- [ ] iOS app, and a phone-tuned Android app
 - [ ] Catalog snapshots, so a large drive opens without replaying its whole history
 - [ ] Live updates from other devices without reloading
 
