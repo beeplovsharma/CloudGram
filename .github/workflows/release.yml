@@ -5,7 +5,7 @@
 # - Running it by hand (Actions → Release → Run workflow) builds the apps
 #   ticked there, and keeps the installers as run artifacts, without a release.
 # - Pushing to a ci/… branch builds every app, or only those the commit
-#   message names in brackets: [android], [macos], [windows], [linux], or
+#   message's first line names in brackets: [android], [macos], [windows], [linux], or
 #   [desktop] for the three computers. "Fix upload [android] [macos]" builds two.
 #
 # The desktop apps update themselves from the latest release's latest.json,
@@ -88,12 +88,19 @@ jobs:
               if [ "${!ticked}" = true ]; then chosen="$chosen $app"; fi
             done
           else
-            # [android], [macos], ... in the commit message; none named means all.
-            chosen=$(grep -oiE '\[(macos|mac|windows|win|linux|android|desktop|all)\]' <<<"$MESSAGE" | tr -d '[]' | tr 'A-Z' 'a-z' \
+            # [android], [macos], ... in the commit message's first line; none named means all.
+            # Only the first line, so a body that mentions the tags doesn't pick them.
+            chosen=$(head -n 1 <<<"$MESSAGE" | grep -oiE '\[(macos|mac|windows|win|linux|android|desktop|all)\]' | tr -d '[]' | tr 'A-Z' 'a-z' \
               | sed -e 's/^mac$/macos/' -e 's/^win$/windows/' -e 's/^desktop$/macos windows linux/' -e "s/^all$/$all/" \
               | tr '\n' ' ' || true)
             if [ -z "${chosen// /}" ]; then chosen="$all"; fi
           fi
+          # Each app once, in the usual order.
+          picked=""
+          for app in $all; do
+            if [[ " $chosen " == *" $app "* ]]; then picked="$picked $app"; fi
+          done
+          chosen="$picked"
           desktop=$(jq -nc --arg chosen "$chosen" '
             [
               { key: "macos", name: "macOS (universal)", os: "macos-latest",
