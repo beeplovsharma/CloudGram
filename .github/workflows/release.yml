@@ -168,6 +168,8 @@ jobs:
           export NDK_HOME
           echo "NDK: $NDK_HOME"
           npx tauri android init --ci
+          # Share → CloudGram: the app's own activity and the Share intent filters.
+          node scripts/android-share.mjs
           # Phones round icons themselves: the full-bleed one.
           npx tauri icon src-tauri/icon-source/icon-mobile.png
           npx tauri android build --apk
