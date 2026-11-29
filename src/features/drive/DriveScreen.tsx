@@ -149,13 +149,24 @@ export interface DriveScreenProps {
   /** Transfers that didn't finish when the app last closed, to offer again. */
   pending?: {
     items: (
-      | { kind: "upload"; key: string; name: string; size: number; folder: string }
+      | { kind: "upload"; key: string; name: string; size: number; folder: string; origin?: string }
       | { kind: "download"; key: string; name: string; size: number; fileId: string }
     )[];
     /** These were restarted: stop offering them. */
     resolve: (keys: string[]) => void;
     discard: () => void;
+    /**
+     * Opens the uploads' files again where they were picked (those with an
+     * origin), and carries on with them. From a click: the browser may ask to
+     * allow it. Says how many carried on, how many files are gone, and how
+     * many still wait to be allowed.
+     */
+    resumeUploads?: () => Promise<{ resumed: number; missing: number; waiting: number }>;
   };
+  /** This platform's own file picker, whose files carry on after a restart; without it, the page's file input. */
+  pickUploads?: (folder: string) => void;
+  /** Notes a drop's files so they can be opened again after a restart. Called straight from the drop event. */
+  noteDrop?: (data: DataTransfer) => void;
   /** The desktop app's updates; absent on the web. */
   appUpdate?: {
     version: string | null;
@@ -378,6 +389,7 @@ export function DriveScreen(props: DriveScreenProps) {
   // Files go into the folder being browsed, or the top level from other views.
   const uploadFolder = browsing ? folder : ROOT;
   const pickFilesFor = (target: string) => {
+    if (props.pickUploads) return props.pickUploads(target);
     uploadTarget.current = target;
     picker.current?.click();
   };
@@ -608,6 +620,20 @@ export function DriveScreen(props: DriveScreenProps) {
     const gone = wanted.length - ids.length;
     if (gone) setNotice({ text: `${gone === 1 ? "1 file is" : `${gone} files are`} no longer in your drive.`, error: false });
     if (ids.length) void onDownloadMany(ids).catch(reportError);
+  };
+  /** Uploads that didn't finish, carried on from their files where they were picked. */
+  const resumePendingUploads = () => {
+    if (!pending?.resumeUploads) return;
+    void pending.resumeUploads().then(({ missing, waiting }) => {
+      if (missing) {
+        setNotice({
+          text: `${missing === 1 ? "1 file wasn’t" : `${missing} files weren’t`} found where ${missing === 1 ? "it was" : "they were"}. Choose ${missing === 1 ? "it" : "them"} to finish.`,
+          error: false,
+        });
+      } else if (waiting) {
+        setNotice({ text: "Allow CloudGram to open the files to carry on.", error: false });
+      }
+    }, reportError);
   };
   /** Files picked again for uploads that didn't finish: matched by name and size, each back to its folder. */
   const finishPendingUploads = (picked: File[]) => {
@@ -1414,6 +1440,7 @@ export function DriveScreen(props: DriveScreenProps) {
         }
         return;
       }
+      props.noteDrop?.(event.dataTransfer);
       if (uploadDrop(event.dataTransfer, target)) return;
       const dropped = [...event.dataTransfer.files];
       if (dropped.length && onUpload) onUpload(dropped, target);
@@ -1443,6 +1470,7 @@ export function DriveScreen(props: DriveScreenProps) {
           if (!carriesFiles(event)) return;
           event.preventDefault();
           setDragging(false);
+          props.noteDrop?.(event.dataTransfer);
           if (uploadDrop(event.dataTransfer, uploadFolder)) return;
           const files = [...event.dataTransfer.files];
           if (files.length) onUpload(files, uploadFolder);
@@ -1754,6 +1782,7 @@ export function DriveScreen(props: DriveScreenProps) {
               items={pending.items}
               onResumeDownloads={onDownloadMany ? resumePendingDownloads : undefined}
               onChooseUploads={onUploadToDrive ? () => pendingPicker.current?.click() : undefined}
+              onResumeUploads={pending.resumeUploads ? resumePendingUploads : undefined}
               onDiscard={pending.discard}
             />
           )}

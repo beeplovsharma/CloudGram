@@ -1,4 +1,5 @@
 import { Api, TelegramClient } from "teleproto";
+import type { ResumeStore } from "@/core/ports/resumeStore";
 import { computeCheck } from "teleproto/Password";
 import { StringSession } from "teleproto/sessions";
 import {
@@ -16,6 +17,8 @@ const CHANNEL_ABOUT = "Files stored by CloudGram. Deleting this channel deletes 
 export interface TelegramConfig extends ApiCredentials {
   /** Telegram's separate test environment, for development. */
   testServers?: boolean;
+  /** Where upload progress is kept, so uploads carry on after a restart. */
+  resume?: ResumeStore;
 }
 
 export function createClient(config: TelegramConfig, session: string): TelegramClient {
@@ -87,7 +90,7 @@ export function createTeleprotoAuth(
         // Only the signed-in client: a fresh one would have no account.
         if (!client) throw new AuthError("session-expired");
         return attempt(() => connected());
-      }, channelId),
+      }, channelId, { resume: config.resume }),
 
     resume: (session) =>
       attempt(async () => {

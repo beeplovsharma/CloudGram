@@ -1,9 +1,10 @@
 /**
  * After the app closed mid-transfer: what didn't finish, and the choice to
- * carry on. Downloads restart with a tap; uploads need their files picked
- * again, as nothing on the device can be reopened without the user.
+ * carry on. Uploads carry on where they stopped: from their files where they
+ * were picked, when the platform can open them again (an origin), or from
+ * the files picked again. Downloads restart with a tap.
  */
-import { Download, History, Upload, X } from "lucide-react";
+import { Download, History, Play, Upload, X } from "lucide-react";
 import { formatSize } from "@/core/drive/view";
 
 export interface PendingItem {
@@ -11,6 +12,8 @@ export interface PendingItem {
   kind: "upload" | "download";
   name: string;
   size: number;
+  /** An upload whose file can be opened again where it was picked. */
+  origin?: string;
 }
 
 export interface PendingCardProps {
@@ -19,15 +22,23 @@ export interface PendingCardProps {
   onResumeDownloads?: () => void;
   /** Pick the files to upload again; absent where uploads aren't possible. */
   onChooseUploads?: () => void;
+  /** Carry on with the uploads whose files can be opened again; absent where none can. */
+  onResumeUploads?: () => void;
   onDiscard: () => void;
 }
 
 const SHOWN = 4;
 
-export function PendingCard({ items, onResumeDownloads, onChooseUploads, onDiscard }: PendingCardProps) {
+const ACCENT = "bg-(--cg-accent) text-(--cg-on-accent) hover:brightness-105";
+const QUIET = "bg-(--cg-field) hover:bg-(--cg-hover)";
+
+export function PendingCard({ items, onResumeDownloads, onChooseUploads, onResumeUploads, onDiscard }: PendingCardProps) {
   if (items.length === 0) return null;
   const uploads = items.filter((item) => item.kind === "upload").length;
   const downloads = items.length - uploads;
+  /** Uploads that carry on from their files where they are, and those whose files must be picked again. */
+  const reopenable = onResumeUploads ? items.filter((item) => item.kind === "upload" && item.origin).length : 0;
+  const toPick = uploads - reopenable;
   const count = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
   const what = [uploads && count(uploads, "upload", "uploads"), downloads && count(downloads, "download", "downloads")]
     .filter(Boolean)
@@ -41,8 +52,12 @@ export function PendingCard({ items, onResumeDownloads, onChooseUploads, onDisca
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">{what} didn’t finish</h2>
           <p className="mt-0.5 text-xs text-(--cg-muted)">
-            CloudGram closed while {items.length === 1 ? "it was" : "they were"} still going. Carry on where you want; each
-            starts again from the beginning.
+            CloudGram closed while {items.length === 1 ? "it was" : "they were"} still going.{" "}
+            {uploads > 0 &&
+              (toPick === 0
+                ? "Uploads carry on where they stopped."
+                : "Uploads carry on where they stopped once you pick the same files.")}
+            {downloads > 0 && " Downloads start again from the beginning."}
           </p>
         </div>
         <button
@@ -78,28 +93,36 @@ export function PendingCard({ items, onResumeDownloads, onChooseUploads, onDisca
         >
           Discard
         </button>
-        {uploads > 0 && onChooseUploads && (
+        {toPick > 0 && onChooseUploads && (
           <button
             type="button"
             onClick={onChooseUploads}
             className={`flex h-9 items-center gap-2 rounded-full px-4 text-sm font-semibold ${
-              downloads > 0 && onResumeDownloads
-                ? "bg-(--cg-field) hover:bg-(--cg-hover)"
-                : "bg-(--cg-accent) text-(--cg-on-accent) hover:brightness-105"
+              reopenable > 0 || (downloads > 0 && onResumeDownloads) ? QUIET : ACCENT
             }`}
           >
             <Upload className="size-4" />
-            Choose files to finish {uploads === 1 ? "the upload" : "uploads"}
+            {reopenable > 0 ? `Choose ${toPick === 1 ? "the other file" : `the other ${toPick} files`}` : `Choose files to finish ${uploads === 1 ? "the upload" : "uploads"}`}
           </button>
         )}
         {downloads > 0 && onResumeDownloads && (
           <button
             type="button"
             onClick={onResumeDownloads}
-            className="flex h-9 items-center gap-2 rounded-full bg-(--cg-accent) px-4 text-sm font-semibold text-(--cg-on-accent) hover:brightness-105"
+            className={`flex h-9 items-center gap-2 rounded-full px-4 text-sm font-semibold ${reopenable > 0 ? QUIET : ACCENT}`}
           >
             <Download className="size-4" />
             {downloads === 1 ? "Download again" : `Download ${downloads} again`}
+          </button>
+        )}
+        {reopenable > 0 && (
+          <button
+            type="button"
+            onClick={onResumeUploads}
+            className={`flex h-9 items-center gap-2 rounded-full px-4 text-sm font-semibold ${ACCENT}`}
+          >
+            <Play className="size-4" />
+            {reopenable === 1 ? "Carry on uploading" : `Carry on with ${reopenable} uploads`}
           </button>
         )}
       </div>

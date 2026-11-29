@@ -16,7 +16,9 @@
  * at once fill gaps (such as the wait while a message is posted) instead of
  * piling more onto the connections.
  */
+import bigInt from "big-integer";
 import { Api, helpers, utils, type TelegramClient } from "teleproto";
+import { forgetfulResumeStore, type ResumeStore } from "@/core/ports/resumeStore";
 import type { DownloadPoolOptions } from "teleproto/client/TelegramBaseClient";
 import type { ChannelLog, LogEntry } from "@/core/ports/channelLog";
 import type {
@@ -87,7 +89,19 @@ const MAX_FLOOD_SLEEP_SECONDS = 60;
 export interface StorageOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   now?: () => number;
+  /** Where chunks Telegram confirmed are noted, so an upload carries on after a restart. */
+  resume?: ResumeStore;
 }
+
+/** Chunks Telegram confirmed for a part not posted yet, as kept across restarts. */
+interface KeptChunks {
+  fileId: string;
+  size: number;
+  saved: number[];
+}
+
+/** How often, at most, an upload's confirmed chunks are noted down. */
+const KEEP_CHUNKS_MS = 1000;
 
 /**
  * The connection settings handed to the client. The library reads them on each
@@ -173,7 +187,7 @@ export function sentMessageId(result: unknown, randomId: ReturnType<typeof helpe
 export function createTeleprotoStorage(
   connected: () => Promise<TelegramClient>,
   channelId: string,
-  { sleep = defaultSleep, now = () => performance.now() }: StorageOptions = {}
+  { sleep = defaultSleep, now = () => performance.now(), resume = forgetfulResumeStore }: StorageOptions = {}
 ): StorageChannel {
   let channel: Promise<Api.Channel> | null = null;
   let speed: TransferSpeed = "standard";
@@ -183,6 +197,16 @@ export function createTeleprotoStorage(
   let lastClient: TelegramClient | null = null;
   /** Chunks confirmed by Telegram for parts not posted yet, by resume key. */
   const resumable = new Map<string, { fileId: ReturnType<typeof helpers.generateRandomLong>; size: number; saved: Set<number> }>();
+  /** Those chunks as noted before the app last closed. */
+  const kept = (resumeKey: string) => {
+    const noted = resume.get<KeptChunks>(`chunks:${resumeKey}`);
+    if (!noted || typeof noted.fileId !== "string" || typeof noted.size !== "number" || !Array.isArray(noted.saved)) return undefined;
+    try {
+      return { fileId: bigInt(noted.fileId), size: noted.size, saved: new Set(noted.saved.filter(Number.isInteger)) };
+    } catch {
+      return undefined;
+    }
+  };
 
   /** The storage channel's entity, which carries the access hash requests need. */
   function storageChannel(): Promise<Api.Channel> {
@@ -404,12 +428,20 @@ export function createTeleprotoStorage(
       const chunkSize = (chunk: number) => Math.min(UPLOAD_PART_BYTES, source.size - chunk * UPLOAD_PART_BYTES);
 
       // Telegram keeps saved chunks for a while, so a resumed upload reuses the
-      // file id and sends only the chunks it has not confirmed.
-      const earlier = resumeKey ? resumable.get(resumeKey) : undefined;
+      // file id and sends only the chunks it has not confirmed, even after a restart.
+      const earlier = resumeKey ? (resumable.get(resumeKey) ?? kept(resumeKey)) : undefined;
       const upload = earlier?.size === source.size
         ? earlier
         : { fileId: helpers.generateRandomLong(true), size: source.size, saved: new Set<number>() };
       if (resumeKey) resumable.set(resumeKey, upload);
+      let keptAt = -Infinity;
+      /** Notes the confirmed chunks down, now and then: a few lost to a sudden close are only sent again. */
+      const noteChunks = (force = false) => {
+        const at = now();
+        if (!resumeKey || (!force && at - keptAt < KEEP_CHUNKS_MS)) return;
+        keptAt = at;
+        resume.set(`chunks:${resumeKey}`, { fileId: upload.fileId.toString(), size: upload.size, saved: [...upload.saved] } satisfies KeptChunks);
+      };
 
       /** Sends every chunk Telegram has not confirmed, within the shared limit. */
       const sendChunks = async () => {
@@ -453,6 +485,7 @@ export function createTeleprotoStorage(
             chunkTimes.push(now() - started);
             if (chunkTimes.length > CHUNK_TIME_SAMPLES) chunkTimes.shift();
             upload.saved.add(chunk);
+            noteChunks();
             sent += chunkSize(chunk);
             onProgress?.(sent);
           }
@@ -471,6 +504,7 @@ export function createTeleprotoStorage(
           throw signal?.aborted ? signal.reason : error;
         } finally {
           signal?.removeEventListener("abort", onAbort);
+          noteChunks(true);
         }
         signal?.throwIfAborted();
       };
@@ -528,10 +562,14 @@ export function createTeleprotoStorage(
         // After a long pause Telegram may have dropped saved chunks: send them all again, once.
         if (!/^FILE_PART_\d+_MISSING$/.test((error as Error).message)) throw error;
         upload.saved.clear();
+        noteChunks(true);
         await sendChunks();
         messageId = await post(await sendThumbnail());
       }
-      if (resumeKey) resumable.delete(resumeKey);
+      if (resumeKey) {
+        resumable.delete(resumeKey);
+        resume.delete(`chunks:${resumeKey}`);
+      }
       return messageId;
     },
 

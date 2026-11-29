@@ -74,12 +74,15 @@ encrypted vault.
 **Transfers**
 - Parallel uploads with automatic speed tuning, pause and resume
 - Downloads write straight to disk as they arrive (desktop app, Chrome and Edge), so even 20 GB files use almost no memory
+- **Pick up where you left off**: transfers still running when the app closed or the page reloaded are offered again on the next start. Pick the same files again and each upload **carries on from where it stopped**, back in its folder; downloads restart in one tap
+- **Share to CloudGram** on Android: share files from any file manager, gallery or app and they start uploading to My Drive
 
 **Everywhere**
 - **Apps** for macOS, Windows, Linux and Android (preview), plus any modern browser
 - **Automatic updates** on desktop: the app offers each new version and installs it in one click, checked against a signing key built into the app
 - **Phone-ready**: tap and hold to select, ⋮ menus, a floating + button, swipe between photos; installable as an app from the browser
 - Dark and light themes, sign-in by phone number or **QR code**
+- **About** in the sidebar: the version, who makes CloudGram, the source code and where to report a problem
 
 ## 📸 Screenshots
 
@@ -324,6 +327,8 @@ src/adapters/   Telegram, browser and desktop implementations of those interface
 src/features/   screens and components
 src/app/        startup and preferences; picks the adapters
 src-tauri/      the native shell for desktop and mobile (Tauri)
+src-tauri/android/  CloudGram's own Android activity (Share → CloudGram)
+scripts/        build helpers, such as adding Share to the generated Android project
 docs/           how it all works
 ```
 
@@ -333,6 +338,7 @@ swap the Telegram library or add a platform, write a new adapter.
 ## 🗺️ Roadmap
 
 - [x] Desktop and Android builds for every release, in CI
+- [x] Share files to CloudGram from other Android apps
 - [ ] Signed and notarized macOS and Windows releases
 - [ ] iOS app, and a phone-tuned Android app
 - [ ] Catalog snapshots, so a large drive opens without replaying its whole history
@@ -342,6 +348,12 @@ swap the Telegram library or add a platform, write a new adapter.
 
 Issues and pull requests are welcome. Run `npm test` and `npm run build`
 before opening one, and keep `src/core` free of UI and Telegram code.
+
+## 👤 Author
+
+CloudGram is made by **Beeplov Sharma** ([@beeplovsharma](https://github.com/beeplovsharma)).
+If it's useful to you, a ⭐ on the repo helps others find it. Found a bug or
+have an idea? [Open an issue](https://github.com/beeplovsharma/CloudGram/issues/new).
 
 ## 🙏 Credits
 
