@@ -27,7 +27,7 @@ function useRemembered<T extends string>(key: string, choices: readonly T[], fal
 
 
 /** The colour behind the app in each theme, for the browser's own bars. */
-const THEME_COLORS = { dark: "#04060c", light: "#f4f7fd" } as const;
+const THEME_COLORS = { dark: "#010205", light: "#f4f7fd" } as const;
 
 export function usePreferences() {
   const [theme, setTheme] = useRemembered<Theme>("cloudgram.theme", ["dark", "light"], "dark");
