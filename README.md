@@ -92,13 +92,20 @@ encrypted vault.
 
 ## 📦 Install
 
+Download the latest installers from the
+[releases page](https://github.com/beeplovsharma/CloudGram/releases).
+
 | Platform | How | Notes |
 | :--- | :--- | :--- |
 | **Web** | Run it locally or host the `dist/` folder | Works in Chrome, Edge, Safari and Firefox |
-| **macOS** (Apple Silicon) | `CloudGram_<version>_aarch64.dmg` | Not yet signed: see [below](#macos) |
-| **Windows** | Build on Windows with `npm run app:build` | `.msi` and `.exe` installers |
-| **Linux** | Build on Linux with `npm run app:build` | `.deb`, `.rpm` and `.AppImage` |
-| **Android / iOS** | Planned | Same code, through Tauri's mobile support |
+| **macOS** (Apple Silicon and Intel) | `CloudGram_<version>_universal.dmg` | Not yet signed: see [below](#macos) |
+| **Windows** 10 and 11 | `CloudGram_<version>_x64-setup.exe` or `.msi` | Not yet signed: see [below](#windows) |
+| **Linux** (x86_64) | `.AppImage`, `.deb` or `.rpm` | |
+| **Android** 7+ | `CloudGram_<version>_android.apk` | Preview: see [below](#android) |
+| **iOS** | Planned | Needs an Apple developer account to install on a phone |
+
+This desktop release has no signed updater artifacts, so download new desktop
+versions from the releases page to update.
 
 ### Web
 
@@ -114,9 +121,9 @@ host over HTTPS. There is no backend to deploy.
 
 ### macOS
 
-Build the app with `npm run app:build`. It lands in
-`src-tauri/target/release/bundle/` as `CloudGram.app` and a `.dmg`. Open the
-`.dmg` and drag CloudGram into Applications.
+Open the downloaded `.dmg` and drag CloudGram into Applications. To build it
+yourself, run `npm run app:build` on macOS; the app and `.dmg` land in
+`src-tauri/target/release/bundle/`.
 
 The app isn't signed with an Apple Developer ID yet, so macOS blocks it the
 first time. Right-click it and choose **Open**, or clear the quarantine flag
@@ -126,12 +133,28 @@ once:
 xattr -dr com.apple.quarantine /Applications/CloudGram.app
 ```
 
-### Windows and Linux
+### Windows
 
-Install [Rust](https://rustup.rs) and
-[Tauri's prerequisites](https://tauri.app/start/prerequisites/) for your
-system, then run `npm install` and `npm run app:build` on that system. The
-installers appear in `src-tauri/target/release/bundle/`.
+Run the downloaded `-setup.exe` or `.msi`. Until the app is signed, SmartScreen
+may say *"Windows protected your PC"*: choose **More info → Run anyway**.
+
+### Linux
+
+Choose the package for your distribution:
+
+- **AppImage:** `chmod +x CloudGram_*.AppImage`, then run it.
+- **Debian / Ubuntu:** `sudo apt install ./CloudGram_*_amd64.deb`
+- **Fedora / openSUSE:** `sudo dnf install ./CloudGram-*.x86_64.rpm`
+
+To build the Windows or Linux app yourself, install [Rust](https://rustup.rs)
+and [Tauri's prerequisites](https://tauri.app/start/prerequisites/), then run
+`npm install` and `npm run app:build` on the target system. Installers are
+written to `src-tauri/target/release/bundle/`.
+
+### Android
+
+Download the `.apk` to your phone and open it. Android may ask you to allow
+installing apps from your browser or file manager. The Android app is a preview.
 
 ## 🚀 Getting started
 
