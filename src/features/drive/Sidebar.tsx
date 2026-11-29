@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Cloud, LogOut, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Cloud, Info, LogOut, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import * as m from "motion/react-m";
 import { GLIDE } from "../motion";
 import { SlidingPill } from "../SlidingPill";
@@ -16,6 +16,7 @@ interface SidebarProps {
   onSection: (section: Section) => void;
   onFolder: (path: string) => void;
   onLogout?: () => void;
+  onAbout?: () => void;
   /** Narrowed to icons. Only the desktop sidebar collapses; leave out elsewhere. */
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
@@ -33,7 +34,7 @@ const ACTIVE = "font-semibold text-(--cg-accent-text)";
 // Hover inside the list is a highlight gliding between items (see useGlide).
 
 export function Sidebar(props: SidebarProps) {
-  const { section, folder, pinned, storage, onSection, onFolder, onLogout, className = "" } = props;
+  const { section, folder, pinned, storage, onSection, onFolder, onLogout, onAbout, className = "" } = props;
   const { collapsed = false, onCollapsedChange } = props;
   /** Text that fades out as the sidebar narrows. It stays in place, so names are still read out. */
   const fade = `transition-opacity duration-200 ${collapsed ? "opacity-0" : "opacity-100"}`;
@@ -168,8 +169,14 @@ export function Sidebar(props: SidebarProps) {
         <StorageLegend storage={storage} />
       </div>
 
+      {onAbout && (
+        <button type="button" onClick={onAbout} title={tip("About")} className={`${ITEM} mt-2 gap-3.5 px-3.5 hover:bg-(--cg-hover)`}>
+          <Info className="size-[17px] shrink-0" strokeWidth={1.8} />
+          <span className={fade}>About</span>
+        </button>
+      )}
       {onLogout && (
-        <button type="button" onClick={onLogout} title={tip("Log out")} className={`${ITEM} mt-2 gap-3.5 px-3.5 hover:bg-(--cg-hover)`}>
+        <button type="button" onClick={onLogout} title={tip("Log out")} className={`${ITEM} ${onAbout ? "" : "mt-2"} gap-3.5 px-3.5 hover:bg-(--cg-hover)`}>
           <LogOut className="size-[17px] shrink-0" strokeWidth={1.8} />
           <span className={fade}>Log out</span>
         </button>

@@ -1,6 +1,7 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
+import { version } from "./package.json";
 
 /**
  * Only this site's scripts may run, and only Telegram may be contacted. The
@@ -37,4 +38,5 @@ const securityPolicy: Plugin = {
 export default defineConfig({
   plugins: [react(), tailwindcss(), securityPolicy],
   resolve: { alias: { "@": "/src" } },
+  define: { __APP_VERSION__: JSON.stringify(version) },
 });

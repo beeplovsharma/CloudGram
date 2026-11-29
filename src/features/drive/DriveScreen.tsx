@@ -63,6 +63,7 @@ import {
 import { FolderCards } from "./FolderCards";
 import { droppedTree, fromFolderPicker, type FolderFile, type PickedTree } from "./folderUpload";
 import { MediaViewer } from "./MediaViewer";
+import { AboutDialog } from "./AboutDialog";
 import type { SubtitleSource } from "./VideoPlayer";
 import type { Remuxer } from "@/adapters/browser/remuxPlayback";
 import type { EmbeddedSubtitles } from "@/adapters/browser/embeddedSubtitles";
@@ -244,6 +245,7 @@ export function DriveScreen(props: DriveScreenProps) {
   const [folder, setFolder] = useState(ROOT);
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   /** Where the menu button is: on phones the sidebar opens out of it in a circle, and closes back into it. */
   const [menuOrigin, setMenuOrigin] = useState({ x: 32, y: 40 });
   const [dragging, setDragging] = useState(false);
@@ -1292,6 +1294,10 @@ export function DriveScreen(props: DriveScreenProps) {
     onSection: (next: Section) => open(next),
     onFolder: openFolder,
     onLogout,
+    onAbout: () => {
+      setMenuOpen(false);
+      setAboutOpen(true);
+    },
   };
   const FilesView = view === "grid" ? FileGrid : FileTable;
 
@@ -1807,6 +1813,7 @@ export function DriveScreen(props: DriveScreenProps) {
           embedded={media.embedded}
         />
       )}
+      <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
       {uploadActions && (
         <UploadPanel
           uploads={uploads}
