@@ -12,9 +12,26 @@ interface FolderCardsProps {
   itemProps?: (folder: FolderSummary) => HTMLAttributes<HTMLButtonElement> & { "data-drop"?: string };
   /** Drawn on each card; a folder unless said otherwise. */
   icon?: LucideIcon;
+  /**
+   * Makes folders selectable: a click picks (double-click, Enter or a tap
+   * opens), as files do. Without it, a click opens.
+   */
+  onPick?: (path: string, keys: FolderPickKeys) => void;
+  /** Selected folders, by path. */
+  selected?: ReadonlySet<string>;
 }
 
-export function FolderCards({ folders, onOpen, wrap, itemProps = () => ({}), icon: Icon = Folder }: FolderCardsProps) {
+export interface FolderPickKeys {
+  /** ⌘ or Ctrl held: add or remove it. */
+  toggle: boolean;
+  /** A finger, not a mouse. */
+  touch: boolean;
+}
+
+const NONE: ReadonlySet<string> = new Set();
+
+export function FolderCards(props: FolderCardsProps) {
+  const { folders, onOpen, wrap, itemProps = () => ({}), icon: Icon = Folder, onPick, selected = NONE } = props;
   /** Folders with a menu get a ⋮ button on touch screens. */
   const hasMenu = Boolean(wrap);
   const wrapped = wrap ?? ((_: FolderSummary, node: ReactElement) => node);
@@ -26,7 +43,18 @@ export function FolderCards({ folders, onOpen, wrap, itemProps = () => ({}), ico
           <button
             type="button"
             {...itemProps(folder)}
-            onClick={() => onOpen(folder.path)}
+            data-folder-path={folder.path}
+            data-selected={selected.has(folder.path) ? "" : undefined}
+            aria-pressed={onPick ? selected.has(folder.path) : undefined}
+            onClick={(event) => {
+              // Enter or Space on the card (no pointer) opens it.
+              if (!onPick || event.detail === 0) return onOpen(folder.path);
+              onPick(folder.path, {
+                toggle: event.metaKey || event.ctrlKey,
+                touch: (event.nativeEvent as PointerEvent).pointerType === "touch",
+              });
+            }}
+            onDoubleClick={onPick ? () => onOpen(folder.path) : undefined}
             className={`cg-panel cg-card cg-glass-hover flex h-[70px] w-full items-center gap-3 rounded-[26px] px-4 text-left sm:gap-[15px] sm:px-[21px] data-[drop]:outline-2 data-[drop]:outline-(--cg-accent) data-[drop]:bg-(--cg-accent-soft) ${
               hasMenu ? "max-sm:pr-11 pointer-coarse:pr-11" : ""
             }`}

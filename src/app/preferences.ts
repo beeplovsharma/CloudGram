@@ -26,6 +26,41 @@ function useRemembered<T extends string>(key: string, choices: readonly T[], fal
 }
 
 
+/**
+ * A circle of `color` growing from `origin` until it covers the screen; then
+ * `swap` runs beneath it and it fades out. Transform and opacity only, so it
+ * runs on the GPU.
+ */
+function spreadCircle(origin: { x: number; y: number }, color: string, swap: () => void): void {
+  const { x, y } = origin;
+  const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  const circle = document.createElement("div");
+  Object.assign(circle.style, {
+    position: "fixed",
+    left: `${x - radius}px`,
+    top: `${y - radius}px`,
+    width: `${radius * 2}px`,
+    height: `${radius * 2}px`,
+    borderRadius: "50%",
+    background: color,
+    zIndex: "2147483647",
+    pointerEvents: "none",
+    transform: "scale(0)",
+    willChange: "transform, opacity",
+  });
+  document.body.append(circle);
+  const grow = circle.animate([{ transform: "scale(0)" }, { transform: "scale(1)" }], {
+    duration: 420,
+    easing: "cubic-bezier(0.25, 0.8, 0.25, 1)",
+    fill: "forwards",
+  });
+  void grow.finished.then(() => {
+    swap();
+    const fade = circle.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: "ease-out", fill: "forwards" });
+    void fade.finished.finally(() => circle.remove());
+  });
+}
+
 /** The colour behind the app in each theme, for the browser's own bars. */
 const THEME_COLORS = { dark: "#010205", light: "#f4f7fd" } as const;
 
@@ -64,8 +99,15 @@ export function usePreferences() {
   const changeTheme = useCallback(
     (next: Theme, origin?: { x: number; y: number }) => {
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (!origin || reduced || !("startViewTransition" in document)) {
+      if (!origin || reduced) {
         setTheme(next);
+        return;
+      }
+      // Touch screens: a circle in the new theme's colour grows from the button, by
+      // scaling (smooth on phones, unlike the page-wide clip below), then the page
+      // switches under it and it fades away.
+      if (window.matchMedia("(pointer: coarse)").matches || !("startViewTransition" in document)) {
+        spreadCircle(origin, THEME_COLORS[next], () => flushSync(() => setTheme(next)));
         return;
       }
       const transition = document.startViewTransition(() => flushSync(() => setTheme(next)));

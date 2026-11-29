@@ -60,10 +60,12 @@ import {
   type MenuEntry,
   type NameRequest,
 } from "./menus";
-import { FolderCards } from "./FolderCards";
+import { FolderCards, type FolderPickKeys } from "./FolderCards";
 import { droppedTree, fromFolderPicker, type FolderFile, type PickedTree } from "./folderUpload";
 import { MediaViewer } from "./MediaViewer";
 import { UpdateCard } from "./UpdateCard";
+import { CircleReveal } from "./CircleReveal";
+import { useBackNavigation } from "./useBackNavigation";
 import type { SubtitleSource } from "./VideoPlayer";
 import type { Remuxer } from "@/adapters/browser/remuxPlayback";
 import type { EmbeddedSubtitles } from "@/adapters/browser/embeddedSubtitles";
@@ -298,6 +300,8 @@ export function DriveScreen(props: DriveScreenProps) {
   const [viewing, setViewing] = useState<DriveItem | null>(null);
   /** Selected files, by id. */
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  /** Selected folders, by path: the folder cards in My Drive. */
+  const [selectedFolders, setSelectedFolders] = useState<ReadonlySet<string>>(() => new Set());
   /** Where a Shift+click range starts: the last file clicked on its own. */
   const anchor = useRef<string | null>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -533,18 +537,80 @@ export function DriveScreen(props: DriveScreenProps) {
   // A selection belongs to one place; moving elsewhere clears it.
   useEffect(() => {
     setSelected(new Set());
+    setSelectedFolders(new Set());
     anchor.current = null;
   }, [section, folder, query]);
   /** The selected files still in view, in list order. */
   const selectedFiles = useMemo(() => files.filter((file) => selected.has(file.id)), [files, selected]);
-  const clearSelection = () => setSelected(new Set());
+  /** Folders can be selected where they can be moved and trashed: My Drive. */
+  const foldersSelectable = Boolean(fileActions) && browsing;
+  /** The selected folders still in view, in order. */
+  const selectedFolderPaths = useMemo(
+    () => (foldersSelectable ? folders.filter((summary) => selectedFolders.has(summary.path)).map((summary) => summary.path) : []),
+    [foldersSelectable, folders, selectedFolders]
+  );
+  /** Everything selected: files and folders. */
+  const selectedCount = selectedFiles.length + selectedFolderPaths.length;
+  const clearSelection = () => {
+    setSelected(new Set());
+    setSelectedFolders(new Set());
+  };
+
+  // Back (Android's button, the browser's) closes what's open, then returns to the previous place.
+  useBackNavigation(
+    { section, folder, trashed: openTrashed, person: openPerson, shared: sharedView },
+    (place) => {
+      setSection(place.section);
+      setFolder(place.folder);
+      setOpenTrashed(place.trashed);
+      setOpenPerson(place.person);
+      setSharedView(place.shared);
+      setQuery("");
+    },
+    [
+      { id: "selection", open: selectedCount > 0, close: clearSelection, resetsOnNav: true },
+      { id: "menu", open: menuOpen, close: () => setMenuOpen(false) },
+      { id: "viewer", open: viewing !== null, close: () => setViewing(null) },
+      { id: "name", open: naming !== null, close: () => setNaming(null) },
+      { id: "pick", open: picking !== null, close: () => setPicking(null) },
+      { id: "confirm", open: confirming !== null, close: () => setConfirming(null) },
+      { id: "send", open: sending !== null, close: () => setSending(null) },
+      { id: "vault", open: vaultPrompt !== null, close: () => setVaultPrompt(null) },
+      { id: "password", open: changingPassword, close: () => setChangingPassword(false) },
+      { id: "remove-password", open: removingPassword, close: () => setRemovingPassword(false) },
+    ]
+  );
+
+  /** A click or tap on a folder card: select it alone, add or remove it, or (a plain tap on a phone) open it. */
+  const pickFolder = (path: string, keys: FolderPickKeys) => {
+    const toggle = keys.toggle || (keys.touch && (selected.size > 0 || selectedFolders.size > 0));
+    if (keys.touch && !toggle) return openFolder(path);
+    if (toggle) {
+      setSelectedFolders((current) => {
+        const next = new Set(current);
+        if (!next.delete(path)) next.add(path);
+        return next;
+      });
+      return;
+    }
+    setSelected(new Set());
+    setSelectedFolders(new Set([path]));
+  };
+  /** Tap and hold on a folder: selects it (or unselects it). */
+  const holdFolder = (path: string) =>
+    setSelectedFolders((current) => {
+      const next = new Set(current);
+      if (next.has(path) && next.size + selected.size > 1) next.delete(path);
+      else next.add(path);
+      return next;
+    });
 
   /** Tap and hold on a phone: selects the file (or unselects it), after which each tap adds or removes one. */
   const holdToSelect = (file: DriveItem) => {
     anchor.current = file.id;
     setSelected((current) => {
       const next = new Set(current);
-      if (next.has(file.id) && next.size > 1) next.delete(file.id);
+      if (next.has(file.id) && next.size + selectedFolders.size > 1) next.delete(file.id);
       else next.add(file.id);
       return next;
     });
@@ -552,8 +618,9 @@ export function DriveScreen(props: DriveScreenProps) {
   /** A click on a file: select it alone (and open media), toggle it, or select a range. */
   const pick = (file: DriveItem, keys: PickKeys) => {
     // On a phone, once something is selected, each tap adds or removes a file.
-    const toggle = keys.toggle || (keys.touch && selected.size > 0);
+    const toggle = keys.toggle || (keys.touch && (selected.size > 0 || selectedFolders.size > 0));
     const { range } = keys;
+    if (!toggle) setSelectedFolders(new Set());
     const from = range && anchor.current ? files.findIndex((f) => f.id === anchor.current) : -1;
     const to = files.findIndex((f) => f.id === file.id);
     if (from >= 0 && to >= 0) {
@@ -754,6 +821,83 @@ export function DriveScreen(props: DriveScreenProps) {
     return entries;
   };
 
+  /**
+   * What can be done to folders, with files or without: move, archive, trash,
+   * each with undo. Files inside a chosen folder go with it, not on their own.
+   */
+  const mixedEntries = (chosenFiles: DriveItem[], paths: string[]): MenuEntry[] => {
+    if (!fileActions) return [];
+    const actions = fileActions;
+    const looseFiles = chosenFiles.filter((file) => !paths.some((path) => isWithin(file.folderPath, path)));
+    const ids = looseFiles.map((file) => file.id);
+    const count = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
+    const what =
+      paths.length === 1 && ids.length === 0
+        ? `“${folderName(paths[0])}”`
+        : [paths.length && count(paths.length, "folder", "folders"), ids.length && count(ids.length, "file", "files")]
+            .filter(Boolean)
+            .join(" and ");
+    /** Archives or trashes it all, then offers to put it all back. */
+    const removeAll = async (
+      removeFolderAt: (path: string) => Promise<FolderRemoval>,
+      removeFiles: (ids: string[]) => Promise<unknown>,
+      restoreFiles: (ids: string[]) => Promise<unknown>,
+      done: string
+    ) => {
+      clearSelection();
+      try {
+        const removals: FolderRemoval[] = [];
+        for (const path of paths) removals.push(await removeFolderAt(path));
+        if (ids.length) await removeFiles(ids);
+        setNotice({
+          text: `${done} ${what}`,
+          error: false,
+          undo: () =>
+            void report(
+              Promise.all([...removals.map((removal) => actions.onUndoFolder(removal)), ids.length ? restoreFiles(ids) : null]),
+              "Undone"
+            ),
+        });
+      } catch (error) {
+        setNotice({ text: error instanceof Error ? error.message : "Something went wrong.", error: true });
+      }
+    };
+    const parents = new Set([...paths.map(parentOf), ...looseFiles.map((file) => file.folderPath)]);
+    return [
+      {
+        label: "Move to…",
+        icon: <FolderInput className="size-4" />,
+        onSelect: () =>
+          setPicking({
+            title: `Move ${what} to…`,
+            confirmLabel: "Move here",
+            from: parents.size === 1 ? [...parents][0] : "",
+            initial: ROOT,
+            // Not into a folder being moved, nor where everything already is.
+            blocked: (target) => paths.some((path) => isWithin(target, path)) || (parents.size === 1 && parents.has(target)),
+            onPick: async (target) => {
+              for (const path of paths) await actions.onMoveFolder(path, target);
+              if (ids.length) await actions.onMove(ids, target);
+              clearSelection();
+            },
+          }),
+      },
+      {
+        label: "Archive",
+        icon: <Archive className="size-4" />,
+        onSelect: () => void removeAll(actions.onArchiveFolder, actions.onArchive, actions.onUnarchive, "Archived"),
+      },
+      {
+        label: "Move to trash",
+        icon: <Trash2 className="size-4" />,
+        onSelect: () => void removeAll(actions.onTrashFolder, actions.onTrash, actions.onRestore, "Moved to the trash:"),
+      },
+    ];
+  };
+  /** The actions for everything selected. */
+  const selectionEntries = (): MenuEntry[] =>
+    selectedFolderPaths.length ? mixedEntries(selectedFiles, selectedFolderPaths) : bulkEntries(selectedFiles);
+
   /** Draws a selection box from a press on empty space; a plain click there clears the selection. */
   const startMarquee = (event: ReactPointerEvent<HTMLElement>) => {
     const main = mainRef.current;
@@ -769,6 +913,7 @@ export function DriveScreen(props: DriveScreenProps) {
     event.preventDefault();
     const additive = event.metaKey || event.ctrlKey || event.shiftKey;
     const base = additive ? new Set(selected) : new Set<string>();
+    const baseFolders = additive ? new Set(selectedFolders) : new Set<string>();
     // Kept in the list's own coordinates, so scrolling while drawing keeps the start put.
     const start = { x: event.clientX, y: event.clientY + main.scrollTop };
     let pointer = { x: event.clientX, y: event.clientY };
@@ -787,6 +932,14 @@ export function DriveScreen(props: DriveScreenProps) {
         if (r.left < right && r.right > left && r.top < bottom && r.bottom > top) hits.add(element.dataset.fileId!);
       }
       setSelected(hits);
+      if (foldersSelectable) {
+        const folderHits = new Set(baseFolders);
+        for (const element of main.querySelectorAll<HTMLElement>("[data-folder-path]")) {
+          const r = element.getBoundingClientRect();
+          if (r.left < right && r.right > left && r.top < bottom && r.bottom > top) folderHits.add(element.dataset.folderPath!);
+        }
+        setSelectedFolders(folderHits);
+      }
     };
     const autoScroll = () => {
       const r = main.getBoundingClientRect();
@@ -825,15 +978,16 @@ export function DriveScreen(props: DriveScreenProps) {
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, [contenteditable='true']")) return;
       if (document.querySelector('[role="dialog"], [role="menu"]')) return;
-      if (event.key.toLowerCase() === "a" && (event.metaKey || event.ctrlKey) && files.length) {
+      if (event.key.toLowerCase() === "a" && (event.metaKey || event.ctrlKey) && (files.length || (foldersSelectable && folders.length))) {
         event.preventDefault();
         setSelected(new Set(files.map((file) => file.id)));
-      } else if (event.key === "Escape" && selected.size) {
+        if (foldersSelectable) setSelectedFolders(new Set(folders.map((summary) => summary.path)));
+      } else if (event.key === "Escape" && (selected.size || selectedFolders.size)) {
         clearSelection();
-      } else if ((event.key === "Delete" || event.key === "Backspace") && selectedFiles.length && fileActions) {
+      } else if ((event.key === "Delete" || event.key === "Backspace") && selectedCount && fileActions) {
         event.preventDefault();
         // The first bulk action is Restore in the trash; delete from there needs the menu.
-        const trash = bulkEntries(selectedFiles).find((entry) => entry.label === "Move to trash" || entry.label === "Delete forever");
+        const trash = selectionEntries().find((entry) => entry.label === "Move to trash" || entry.label === "Delete forever");
         trash?.onSelect?.();
       }
     };
@@ -884,6 +1038,7 @@ export function DriveScreen(props: DriveScreenProps) {
     });
 
   const fileMenu = (file: DriveItem): (MenuEntry | null)[] => {
+    if (selected.has(file.id) && selectedFolderPaths.length > 0) return mixedEntries(selectedFiles, selectedFolderPaths);
     if (selected.has(file.id) && selectedFiles.length > 1) return bulkEntries(selectedFiles);
     if (file.sentTo) {
       return [
@@ -1092,7 +1247,9 @@ export function DriveScreen(props: DriveScreenProps) {
         ]
       : [];
 
-  const folderMenu = (path: string): (MenuEntry | null)[] => [
+  const folderMenu = (path: string): (MenuEntry | null)[] =>
+    selectedFolders.has(path) && selectedCount > 1 ? mixedEntries(selectedFiles, selectedFolderPaths) : singleFolderMenu(path);
+  const singleFolderMenu = (path: string): (MenuEntry | null)[] => [
     { label: "Open", icon: <FolderOpen className="size-4" />, onSelect: () => openFolder(path) },
     uploadEntry(path, "Upload files here"),
     uploadFolderEntry(path, "Upload folder here"),
@@ -1332,27 +1489,15 @@ export function DriveScreen(props: DriveScreenProps) {
         onCollapsedChange={onSidebarCollapsedChange}
         className="hidden lg:flex"
       />
-      <AnimatePresence>
-        {menuOpen && (
-          <m.div
-            key="drawer"
-            className="fixed inset-0 z-40 flex p-3 lg:hidden"
-            // The same circle as the theme switch, from the menu button.
-            initial={{ clipPath: `circle(0px at ${menuOrigin.x}px ${menuOrigin.y}px)` }}
-            animate={{ clipPath: `circle(${drawerRadius(menuOrigin)}px at ${menuOrigin.x}px ${menuOrigin.y}px)` }}
-            exit={{ clipPath: `circle(0px at ${menuOrigin.x}px ${menuOrigin.y}px)` }}
-            transition={{ duration: 0.42, ease: [0.25, 0.8, 0.25, 1] }}
-          >
-            <button
-              type="button"
-              aria-label="Close menu"
-              onClick={() => setMenuOpen(false)}
-              className="absolute inset-0 bg-black/55"
-            />
-            <Sidebar {...sidebar} className="cg-drawer relative flex" />
-          </m.div>
-        )}
-      </AnimatePresence>
+      <CircleReveal open={menuOpen} origin={menuOrigin} className="flex p-3 lg:hidden">
+        <button
+          type="button"
+          aria-label="Close menu"
+          onClick={() => setMenuOpen(false)}
+          className="absolute inset-0 bg-black/55"
+        />
+        <Sidebar {...sidebar} className="cg-drawer relative flex" />
+      </CircleReveal>
 
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar
@@ -1375,7 +1520,7 @@ export function DriveScreen(props: DriveScreenProps) {
           className={`relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-1 pb-4 lg:-ml-4 lg:pr-10 lg:pl-6 max-sm:pb-24 ${dragging ? "rounded-[32px] outline-2 outline-dashed outline-(--cg-accent) -outline-offset-4" : ""}`}
         >
           <div className="mt-6 flex min-h-[46px] items-center justify-between gap-3">
-            {selectedFiles.length > 0 && (
+            {selectedCount > 0 && (
               // In the header on wider screens; along the bottom, in thumb reach, on phones.
               <div
                 role="toolbar"
@@ -1386,9 +1531,9 @@ export function DriveScreen(props: DriveScreenProps) {
                   <X className="size-4" />
                 </button>
                 <span className="mr-2 shrink-0 text-sm font-semibold tabular-nums" aria-live="polite">
-                  {selectedFiles.length} selected
+                  {selectedCount} selected
                 </span>
-                {bulkEntries(selectedFiles).map((entry) => (
+                {selectionEntries().map((entry) => (
                   <button
                     key={entry.label}
                     type="button"
@@ -1402,7 +1547,7 @@ export function DriveScreen(props: DriveScreenProps) {
                 ))}
               </div>
             )}
-            <h1 className={`min-w-0 truncate text-[22px] font-bold tracking-tight ${selectedFiles.length > 0 ? "sm:hidden" : ""}`}>
+            <h1 className={`min-w-0 truncate text-[22px] font-bold tracking-tight ${selectedCount > 0 ? "sm:hidden" : ""}`}>
               {browsing && folder !== ROOT ? (
                 <>
                   <button type="button" onClick={() => open("my-files")} {...dropOnto(ROOT)} className={CRUMB}>
@@ -1554,14 +1699,28 @@ export function DriveScreen(props: DriveScreenProps) {
               <FolderCards
                 folders={folders}
                 onOpen={openFolder}
+                onPick={foldersSelectable ? pickFolder : undefined}
+                selected={selectedFolders}
                 itemProps={(summary) => ({
+                  // Right-clicking outside the selection acts on that folder alone, as with files.
+                  onContextMenu: (event: React.MouseEvent) => {
+                    if (!foldersSelectable || selectedFolders.has(summary.path) || fromMoreButton(event)) return;
+                    setSelected(new Set());
+                    setSelectedFolders(new Set([summary.path]));
+                  },
                   draggable: Boolean(fileActions) && finePointer,
                   onDragStart: dragFrom({ kind: "folder", path: summary.path }),
                   onDragEnd: dragEnd,
                   ...dropOnto(summary.path),
                 })}
                 wrap={(summary, node) => (
-                  <RightClickMenu key={summary.path} items={folderMenu(summary.path)}>{node}</RightClickMenu>
+                  <RightClickMenu
+                    key={summary.path}
+                    items={folderMenu(summary.path)}
+                    onLongPress={foldersSelectable ? () => holdFolder(summary.path) : undefined}
+                  >
+                    {node}
+                  </RightClickMenu>
                 )}
               />
             </section>
@@ -1659,6 +1818,7 @@ export function DriveScreen(props: DriveScreenProps) {
                   onContextMenu: (event: React.MouseEvent) => {
                     if (selected.has(file.id) || fromMoreButton(event)) return;
                     anchor.current = file.id;
+                    setSelectedFolders(new Set());
                     setSelected(new Set([file.id]));
                   },
                   ...(fileActions && !file.trashed && !file.shared && !file.vault && finePointer
@@ -1709,7 +1869,7 @@ export function DriveScreen(props: DriveScreenProps) {
       )}
 
       {/* New, in thumb reach on phones; the selection's toolbar takes its place while files are selected. */}
-      {selectedFiles.length === 0 && (
+      {selectedCount === 0 && (
         <NewButton
           newMenu={newMenu}
           floating
@@ -1855,9 +2015,4 @@ export function DriveScreen(props: DriveScreenProps) {
     </div>
     </ThemeRoot.Provider>
   );
-}
-
-/** A circle from `origin` large enough to cover the whole screen. */
-function drawerRadius(origin: { x: number; y: number }): number {
-  return Math.hypot(Math.max(origin.x, innerWidth - origin.x), Math.max(origin.y, innerHeight - origin.y));
 }
