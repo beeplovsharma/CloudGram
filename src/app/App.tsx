@@ -2,6 +2,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { createBrowserFileSaver } from "@/adapters/browser/fileSaver";
 import { createTauriFileSaver, isTauri } from "@/adapters/browser/tauriFileSaver";
 import { PLAY_IN_APP } from "@/features/drive/VideoPlayer";
+import { useAppUpdates } from "./useAppUpdates";
 import { createMediaStreamer } from "@/adapters/browser/mediaStream";
 import { openRemuxer } from "@/adapters/browser/remuxPlayback";
 import { createEmbeddedSubtitles, isMatroska, type EmbeddedSubtitles } from "@/adapters/browser/embeddedSubtitles";
@@ -35,6 +36,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
         saver: isTauri() ? createTauriFileSaver() : createBrowserFileSaver(),
       }), [sample]);
   const state = useSyncExternalStore(drive.subscribe, drive.getState);
+  const updates = useAppUpdates();
   // Images, videos and audio stream from Telegram as they play.
   const media = useMemo(() => {
     const streamer = createMediaStreamer();
@@ -126,6 +128,11 @@ function Drive({ preferences }: { preferences: Preferences }) {
 
   return (
     <DriveScreen
+      appUpdate={
+        updates
+          ? { ...updates, available: updates.available?.version ?? null }
+          : undefined
+      }
       items={items}
       folderPaths={state.folders}
       trashedFolders={state.trashedFolders}

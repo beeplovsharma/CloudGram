@@ -63,6 +63,7 @@ import {
 import { FolderCards } from "./FolderCards";
 import { droppedTree, fromFolderPicker, type FolderFile, type PickedTree } from "./folderUpload";
 import { MediaViewer } from "./MediaViewer";
+import { UpdateCard } from "./UpdateCard";
 import type { SubtitleSource } from "./VideoPlayer";
 import type { Remuxer } from "@/adapters/browser/remuxPlayback";
 import type { EmbeddedSubtitles } from "@/adapters/browser/embeddedSubtitles";
@@ -141,6 +142,19 @@ export interface DriveScreenProps {
     error: string | null;
   };
   /** Plays images, videos and audio: a URL for the file, or null when it can't. */
+  /** The desktop app's updates; absent on the web. */
+  appUpdate?: {
+    version: string | null;
+    /** A newer version on offer. */
+    available: string | null;
+    checking: boolean;
+    progress: number | null | undefined;
+    error: string | null;
+    upToDate: boolean;
+    check: () => void;
+    install: () => void;
+    dismiss: () => void;
+  };
   media?: {
     open: (item: DriveItem) => Promise<string | null>;
     release: (url: string) => void;
@@ -1284,6 +1298,7 @@ export function DriveScreen(props: DriveScreenProps) {
           ? "No files here yet. Drop files here, or choose New > Upload files."
           : "No files here yet.";
 
+  const appUpdate = props.appUpdate;
   const sidebar = {
     section,
     folder,
@@ -1292,6 +1307,16 @@ export function DriveScreen(props: DriveScreenProps) {
     onSection: (next: Section) => open(next),
     onFolder: openFolder,
     onLogout,
+    app: appUpdate && {
+      version: appUpdate.version,
+      checking: appUpdate.checking,
+      status: appUpdate.upToDate
+        ? "You’re up to date"
+        : !appUpdate.available && appUpdate.error
+          ? "Couldn’t check"
+          : null,
+      onCheck: appUpdate.check,
+    },
   };
   const FilesView = view === "grid" ? FileGrid : FileTable;
 
@@ -1672,6 +1697,16 @@ export function DriveScreen(props: DriveScreenProps) {
         </main>
         </RightClickMenu>
       </div>
+
+      {appUpdate && (
+        <UpdateCard
+          version={appUpdate.available}
+          progress={appUpdate.progress}
+          error={appUpdate.error}
+          onInstall={appUpdate.install}
+          onDismiss={appUpdate.dismiss}
+        />
+      )}
 
       {/* New, in thumb reach on phones; the selection's toolbar takes its place while files are selected. */}
       {selectedFiles.length === 0 && (

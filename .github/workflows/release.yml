@@ -6,6 +6,10 @@
 #   ci/… branch, builds them all and keeps the installers as run artifacts,
 #   without making a release.
 #
+# The desktop apps update themselves from the latest release's latest.json,
+# whose files are signed with TAURI_SIGNING_PRIVATE_KEY (+ _PASSWORD). To ship
+# an update: bump "version" in package.json, tag it (v0.2.0), publish the draft.
+#
 # Signing, once you have it, comes from repository secrets:
 #   Android: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS
 #            (without them the APK is signed with a throwaway key: it installs,
@@ -86,6 +90,9 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update files (and latest.json) that the apps update from.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # macOS signing and notarization: uncomment once the secrets exist.
           # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -96,9 +103,10 @@ jobs:
         with:
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: CloudGram ${{ env.RELEASE_TAG }}
-          releaseBody: See the README for installing. These builds are not signed yet.
+          releaseBody: See the README for installing. The installed apps update themselves from here.
           releaseDraft: true
-          prerelease: true
+          # Not a pre-release: the apps update from the latest release, which pre-releases never are.
+          prerelease: false
           args: ${{ matrix.args }}
 
       - name: Collect the installers
@@ -203,5 +211,5 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           draft: true
-          prerelease: true
+          prerelease: false
           files: CloudGram_*_android.apk

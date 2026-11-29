@@ -77,6 +77,7 @@ encrypted vault.
 
 **Everywhere**
 - **Apps** for macOS, Windows, Linux and Android (preview), plus any modern browser
+- **Automatic updates** on desktop: the app offers each new version and installs it in one click, checked against a signing key built into the app
 - **Phone-ready**: tap and hold to select, ⋮ menus, a floating + button, swipe between photos; installable as an app from the browser
 - Dark and light themes, sign-in by phone number or **QR code**
 
@@ -148,7 +149,11 @@ host over HTTPS. There is no backend to deploy.
 ### Building the apps yourself
 
 `npm run app:build` builds the installer for the system you're on, into
-`src-tauri/target/release/bundle/`. It needs [Rust](https://rustup.rs) and
+`src-tauri/target/release/bundle/`. Because the apps update themselves, the
+build signs its update files: set `TAURI_SIGNING_PRIVATE_KEY` (the key's
+contents) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` first, or use your own key
+from `npx tauri signer generate` and put its public key in
+`src-tauri/tauri.conf.json`. It needs [Rust](https://rustup.rs) and
 [Tauri's prerequisites](https://tauri.app/start/prerequisites/) for that
 system. Every platform at once is built by
 [`.github/workflows/release.yml`](.github/workflows/release.yml): push a tag
@@ -271,6 +276,17 @@ Edge for bigger files.
 The browser can't decode that format. AAC, MP3, Opus and FLAC play everywhere.
 Dolby Digital (AC-3/E-AC-3) mostly plays only in Safari and Edge, and DTS and
 TrueHD play nowhere. Download the file to play those tracks in another app.
+</details>
+
+<details>
+<summary><b>How do updates work?</b></summary>
+<br>
+The desktop apps check GitHub for a newer release a few seconds after starting
+and every few hours, or when you click <b>Check for updates</b> at the bottom of
+the sidebar. When there's one, a card offers it; <b>Update and restart</b>
+downloads it, checks its signature, installs it and reopens the app. Linux
+updates itself when installed as the AppImage; the <code>.deb</code> and <code>.rpm</code>
+update by installing the new package. Android updates by installing the new APK.
 </details>
 
 <details>
