@@ -20,7 +20,8 @@ interface TopBarProps {
   dark: boolean;
   /** `origin` is the centre of the toggle, where the new theme spreads from. */
   onToggleTheme: (origin: { x: number; y: number }) => void;
-  onOpenMenu: () => void;
+  /** Opens the sidebar on phones, from where the button is. */
+  onOpenMenu: (origin: { x: number; y: number }) => void;
   newMenu: NewMenuActions;
 }
 
@@ -35,7 +36,15 @@ export function TopBar({ query, onQuery, dark, onToggleTheme, onOpenMenu, newMen
   const glide = useGlide(MENU_OPTIONS, MENU_GLIDE);
   return (
     <header className="cg-panel flex h-[60px] shrink-0 items-center gap-2 rounded-full pr-[7px] pl-[9px]">
-      <button type="button" aria-label="Open menu" onClick={onOpenMenu} className={`${ROUND} lg:hidden`}>
+      <button
+        type="button"
+        aria-label="Open menu"
+        onClick={(event) => {
+          const box = event.currentTarget.getBoundingClientRect();
+          onOpenMenu({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
+        }}
+        className={`${ROUND} lg:hidden`}
+      >
         <Menu className="size-[18px]" />
       </button>
 

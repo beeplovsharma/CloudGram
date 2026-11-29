@@ -243,6 +243,8 @@ export function DriveScreen(props: DriveScreenProps) {
   const [folder, setFolder] = useState(ROOT);
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  /** Where the menu button is: on phones the sidebar opens out of it in a circle, and closes back into it. */
+  const [menuOrigin, setMenuOrigin] = useState({ x: 32, y: 40 });
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const folderPicker = useRef<HTMLInputElement>(null);
@@ -1289,17 +1291,27 @@ export function DriveScreen(props: DriveScreenProps) {
         onCollapsedChange={onSidebarCollapsedChange}
         className="hidden lg:flex"
       />
-      {menuOpen && (
-        <div className="fixed inset-0 z-40 flex p-3 lg:hidden">
-          <button
-            type="button"
-            aria-label="Close menu"
-            onClick={() => setMenuOpen(false)}
-            className="absolute inset-0 bg-black/55"
-          />
-          <Sidebar {...sidebar} className="cg-drawer relative flex" />
-        </div>
-      )}
+      <AnimatePresence>
+        {menuOpen && (
+          <m.div
+            key="drawer"
+            className="fixed inset-0 z-40 flex p-3 lg:hidden"
+            // The same circle as the theme switch, from the menu button.
+            initial={{ clipPath: `circle(0px at ${menuOrigin.x}px ${menuOrigin.y}px)` }}
+            animate={{ clipPath: `circle(${drawerRadius(menuOrigin)}px at ${menuOrigin.x}px ${menuOrigin.y}px)` }}
+            exit={{ clipPath: `circle(0px at ${menuOrigin.x}px ${menuOrigin.y}px)` }}
+            transition={{ duration: 0.42, ease: [0.25, 0.8, 0.25, 1] }}
+          >
+            <button
+              type="button"
+              aria-label="Close menu"
+              onClick={() => setMenuOpen(false)}
+              className="absolute inset-0 bg-black/55"
+            />
+            <Sidebar {...sidebar} className="cg-drawer relative flex" />
+          </m.div>
+        )}
+      </AnimatePresence>
 
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar
@@ -1307,7 +1319,10 @@ export function DriveScreen(props: DriveScreenProps) {
           onQuery={setQuery}
           dark={dark}
           onToggleTheme={(origin) => onThemeChange(dark ? "light" : "dark", origin)}
-          onOpenMenu={() => setMenuOpen(true)}
+          onOpenMenu={(origin) => {
+            setMenuOrigin(origin);
+            setMenuOpen((open) => !open);
+          }}
           newMenu={newMenu}
         />
 
@@ -1778,4 +1793,9 @@ export function DriveScreen(props: DriveScreenProps) {
     </div>
     </ThemeRoot.Provider>
   );
+}
+
+/** A circle from `origin` large enough to cover the whole screen. */
+function drawerRadius(origin: { x: number; y: number }): number {
+  return Math.hypot(Math.max(origin.x, innerWidth - origin.x), Math.max(origin.y, innerHeight - origin.y));
 }

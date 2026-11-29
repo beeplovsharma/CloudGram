@@ -234,8 +234,12 @@ account sees the same drive.
     only one comes on by itself). Text subtitles inside MKV and WebM files
     (SRT, ASS/SSA, WebVTT, zlib-compressed or not) are read from the bytes the
     player streams anyway (`src/core/drive/mkvSubtitles.ts`,
-    `src/adapters/browser/embeddedSubtitles.ts`), so they cost no extra
-    download and appear as the film loads; a forced track comes on by itself.
+    `src/adapters/browser/embeddedSubtitles.ts`). As soon as the video opens,
+    the file's index (Cues) says where every subtitle is, and each is fetched
+    on its own, a few KB at a time (small reads ask Telegram for small
+    pieces), nearest the viewer first, so the whole track is ready within
+    moments. Files without such an index get their subtitles from the bytes
+    the player streams, as the film loads. A forced track comes on by itself.
     Picture subtitles (PGS, VobSub) can't be shown. Tracks inside MP4 files
     are listed where the browser exposes them (Safari). A file from the
     device can be picked or dropped on the video.

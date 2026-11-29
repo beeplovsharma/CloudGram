@@ -35,6 +35,17 @@ import { toAuthError } from "./errors";
 
 /** The largest part Telegram accepts. */
 export const UPLOAD_PART_BYTES = 512 * 1024;
+
+/**
+ * Bytes asked of Telegram per request when reading `length` bytes: small
+ * reads (a subtitle, a file's header) fetch a small piece, not a whole
+ * 512 KB one. Telegram takes powers of two from 4 KB, which divide 1 MB.
+ */
+export function requestSizeFor(length: number): number {
+  let size = 4096;
+  while (size < length && size < UPLOAD_PART_BYTES) size *= 2;
+  return size;
+}
 /** Accounts without Premium may send 4000 parts per file: 2000 MB. */
 export const MAX_FILE_PARTS = 4000;
 /** Larger files must be sent with saveBigFilePart. */
@@ -572,7 +583,7 @@ export function createTeleprotoStorage(
           // The library spreads chunks over its download connections, follows
           // the file to its data center and hands them back in order.
           const chunks = client.iterDownload(media, {
-            requestSize: UPLOAD_PART_BYTES,
+            requestSize: range ? requestSizeFor(range.length) : UPLOAD_PART_BYTES,
             offset,
             ...(range ? { limit: range.length } : {}),
             signal,

@@ -353,14 +353,28 @@ export function VideoPlayer({ src, poster, subtitles, onError, remux, embedded, 
   // can't be drawn here, so they aren't offered.
   const textTracks = (source: EmbeddedSubtitles) => (source.tracks() ?? []).filter((track) => track.format);
   const [embeddedTracks, setEmbeddedTracks] = useState<EmbeddedTrack[]>(() => (embedded ? textTracks(embedded) : []));
+  /** Percent of the indexed subtitles fetched so far, while some are still to come. */
+  const [embeddedLoading, setEmbeddedLoading] = useState<number | null>(null);
   useEffect(() => {
     if (!embedded) return setEmbeddedTracks([]);
-    const update = () => setEmbeddedTracks((current) => {
-      const next = textTracks(embedded);
-      return next.length === current.length ? current : next;
-    });
+    const update = () => {
+      setEmbeddedTracks((current) => {
+        const next = textTracks(embedded);
+        return next.length === current.length ? current : next;
+      });
+      const progress = embedded.progress();
+      setEmbeddedLoading(progress && progress.done < progress.total ? Math.floor((progress.done / progress.total) * 100) : null);
+    };
     update();
-    return embedded.subscribe(update);
+    const video = videoRef.current;
+    // After a seek, the subtitles from there on are fetched first.
+    const onSeeking = () => video && embedded.focus(video.currentTime);
+    video?.addEventListener("seeking", onSeeking);
+    const unsubscribe = embedded.subscribe(update);
+    return () => {
+      unsubscribe();
+      video?.removeEventListener("seeking", onSeeking);
+    };
   }, [embedded]);
 
   // Subtitle files named after the video come on by themselves: the one in the viewer's language if there are
@@ -979,7 +993,7 @@ export function VideoPlayer({ src, poster, subtitles, onError, remux, embedded, 
                       <MenuOption
                         key={`embedded:${track.number}`}
                         label={embeddedLabel(track)}
-                        hint="In the video"
+                        hint={embeddedLoading === null ? "In the video" : `In the video · loading ${embeddedLoading}%`}
                         checked={choice.kind === "embedded" && choice.number === track.number}
                         onClick={() => choose({ kind: "embedded", number: track.number })}
                       />

@@ -38,6 +38,14 @@ const ID = {
   ContentCompSettings: 0x4255,
   ContentEncryption: 0x5035,
   Cluster: 0x1f43b675,
+  Cues: 0x1c53bb6b,
+  CuePoint: 0xbb,
+  CueTime: 0xb3,
+  CueTrackPositions: 0xb7,
+  CueTrack: 0xf7,
+  CueClusterPosition: 0xf1,
+  CueRelativePosition: 0xf0,
+  CueDuration: 0xb2,
   Timestamp: 0xe7,
   SimpleBlock: 0xa3,
   BlockGroup: 0xa0,
@@ -86,6 +94,10 @@ export interface MkvHeader {
   /** Seconds per timestamp unit. */
   timestampScale: number;
   tracks: MkvSubtitleTrack[];
+  /** File offset of the segment's body, which positions in the file's index count from. */
+  segmentStart: number;
+  /** File offset of the index (Cues), if the file says where it is. */
+  cuesAt: number | null;
 }
 
 /** One subtitle block as stored: still compressed, if its track is. */
@@ -248,6 +260,7 @@ export async function readMkvHeader(read: RangeReader, size: number): Promise<Mk
   let tracks: MkvSubtitleTrack[] | null = null;
   let tracksAt: number | null = null;
   let infoAt: number | null = null;
+  let cuesAt: number | null = null;
 
   const readTracks = (bytes: Uint8Array, start: number, end: number) => {
     const found: MkvSubtitleTrack[] = [];
@@ -268,6 +281,7 @@ export async function readMkvHeader(read: RangeReader, size: number): Promise<Mk
   while (at < head.length) {
     const header = readHeader(head, at);
     if (!header || header.size === null || header.id === ID.Cluster) break;
+    if (header.id === ID.Cues) cuesAt ??= at;
     const body = at + header.length;
     const end = body + header.size;
     if (end > head.length) {
@@ -290,6 +304,7 @@ export async function readMkvHeader(read: RangeReader, size: number): Promise<Mk
         if (position < 0) continue;
         if (target === ID.Tracks) tracksAt ??= segmentStart + position;
         if (target === ID.Info) infoAt ??= segmentStart + position;
+        if (target === ID.Cues) cuesAt ??= segmentStart + position;
       }
     }
     at = end;
@@ -307,7 +322,7 @@ export async function readMkvHeader(read: RangeReader, size: number): Promise<Mk
   if (infoAt !== null && timestampScale === 1e6) await readElement(infoAt, readInfo);
   if (!tracks && tracksAt !== null) await readElement(tracksAt, (bytes, start, end) => (tracks = readTracks(bytes, start, end)));
 
-  return { timestampScale: timestampScale / 1e9, tracks: tracks ?? [] };
+  return { timestampScale: timestampScale / 1e9, tracks: tracks ?? [], segmentStart, cuesAt };
 }
 
 /**
@@ -539,4 +554,108 @@ export function insertCue(cues: Cue[], cue: Cue): boolean {
   }
   cues.splice(low, 0, cue);
   return true;
+}
+
+/**
+ * Where one subtitle is in the file, from its index. Muxers such as
+ * mkvmerge index every subtitle block, so all of a film's subtitles can be
+ * fetched as soon as it opens, a few KB each, without reading the film.
+ */
+export interface MkvSubtitleCue {
+  track: number;
+  /** Seconds. */
+  time: number;
+  /** File offset of the cluster holding it, plus its position inside the cluster's body. */
+  base: number;
+  /** Seconds, if the index says. */
+  duration: number | null;
+}
+
+/** The index won't be read past this size. */
+const MAX_CUES_BYTES = 32 * 1024 * 1024;
+/** A cluster's header is an ID (4 bytes) and a size (1 to 8 bytes). */
+const CLUSTER_HEADER_MIN = 5;
+const CLUSTER_HEADER_MAX = 12;
+/** Bytes fetched for one subtitle: they are rarely over a few hundred. */
+export const SUBTITLE_BLOCK_WINDOW = CLUSTER_HEADER_MAX + 4096;
+
+/**
+ * The subtitles the file's index lists, for its text subtitle tracks, in
+ * time order. Empty when it has no index, or the index doesn't give positions
+ * inside clusters (older muxers): then subtitles come only as the film streams.
+ */
+export async function readMkvSubtitleCues(read: RangeReader, size: number, header: MkvHeader): Promise<MkvSubtitleCue[]> {
+  const wanted = new Set(header.tracks.filter((track) => track.format).map((track) => track.number));
+  if (wanted.size === 0 || header.cuesAt === null || header.cuesAt >= size) return [];
+  const top = await read(header.cuesAt, Math.min(size, header.cuesAt + 16));
+  const element = readHeader(top, 0);
+  if (!element || element.id !== ID.Cues || element.size === null || element.size > MAX_CUES_BYTES) return [];
+  const bytes = await read(header.cuesAt, Math.min(size, header.cuesAt + element.length + element.size));
+
+  const found: MkvSubtitleCue[] = [];
+  for (const point of children(bytes, element.length, bytes.length)) {
+    if (point.id !== ID.CuePoint) continue;
+    let time = -1;
+    const positions: { track: number; cluster: number; relative: number | null; duration: number | null }[] = [];
+    for (const field of children(bytes, point.at, point.at + point.size)) {
+      if (field.id === ID.CueTime) time = readUint(bytes, field.at, field.size);
+      if (field.id !== ID.CueTrackPositions) continue;
+      const position = { track: 0, cluster: -1, relative: null as number | null, duration: null as number | null };
+      for (const part of children(bytes, field.at, field.at + field.size)) {
+        if (part.id === ID.CueTrack) position.track = readUint(bytes, part.at, part.size);
+        if (part.id === ID.CueClusterPosition) position.cluster = readUint(bytes, part.at, part.size);
+        if (part.id === ID.CueRelativePosition) position.relative = readUint(bytes, part.at, part.size);
+        if (part.id === ID.CueDuration) position.duration = readUint(bytes, part.at, part.size);
+      }
+      positions.push(position);
+    }
+    if (time < 0) continue;
+    for (const position of positions) {
+      if (!wanted.has(position.track) || position.cluster < 0 || position.relative === null) continue;
+      found.push({
+        track: position.track,
+        time: time * header.timestampScale,
+        base: header.segmentStart + position.cluster + position.relative,
+        duration: position.duration === null ? null : position.duration * header.timestampScale,
+      });
+    }
+  }
+  return found.sort((a, b) => a.time - b.time);
+}
+
+/**
+ * The subtitle block for an index entry, in bytes read from `cue.base`
+ * (SUBTITLE_BLOCK_WINDOW of them). The cluster header's length isn't in the
+ * index, so each possible length is tried until a block of the right track
+ * is found there. Null if none is.
+ */
+export function blockAtCue(bytes: Uint8Array, cue: MkvSubtitleCue, header: MkvHeader): MkvBlock | null {
+  const track = header.tracks.find((candidate) => candidate.number === cue.track);
+  if (!track) return null;
+  const fallback = track.defaultDuration ?? FALLBACK_DURATION_S;
+  const payload = (data: Uint8Array): Uint8Array | null => {
+    const number = readVint(data, 0);
+    if (!number || number.value !== cue.track || data.length < number.length + 3) return null;
+    if (data[number.length + 2] & 0x06) return null;
+    return data.slice(number.length + 3);
+  };
+  for (let skip = CLUSTER_HEADER_MIN; skip <= CLUSTER_HEADER_MAX; skip++) {
+    const element = readHeader(bytes, skip);
+    if (!element || element.size === null || skip + element.length + element.size > bytes.length) continue;
+    const body = skip + element.length;
+    if (element.id === ID.SimpleBlock) {
+      const data = payload(bytes.subarray(body, body + element.size));
+      if (data) return { track: cue.track, start: cue.time, end: cue.time + (cue.duration ?? fallback), data };
+    }
+    if (element.id === ID.BlockGroup) {
+      let data: Uint8Array | null = null;
+      let duration: number | null = null;
+      for (const child of children(bytes, body, body + element.size)) {
+        if (child.id === ID.Block) data = payload(bytes.subarray(child.at, child.at + child.size));
+        if (child.id === ID.BlockDuration) duration = readUint(bytes, child.at, child.size) * header.timestampScale;
+      }
+      if (data) return { track: cue.track, start: cue.time, end: cue.time + (duration ?? cue.duration ?? fallback), data };
+    }
+  }
+  return null;
 }
