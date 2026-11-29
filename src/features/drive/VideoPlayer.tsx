@@ -271,6 +271,8 @@ export function VideoPlayer({ src, poster, subtitles, onError, remux, embedded, 
   const [page, setPage] = useState<Page | null>(null);
   const [awake, setAwake] = useState(true);
   const [note, setNote] = useState<string | null>(null);
+  /** The pointer over the timeline: where, of how wide, and the time there. */
+  const [scrub, setScrub] = useState<{ x: number; width: number; time: number } | null>(null);
 
   // Subtitles.
   const cueStore = useRef(new Map<string, Cue[]>());
@@ -886,11 +888,33 @@ export function VideoPlayer({ src, poster, subtitles, onError, remux, embedded, 
             onPointerMove={wake}
           >
             <div className="bg-gradient-to-t from-black/85 via-black/50 to-transparent px-3 pt-10 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-5">
-              <div className="group relative flex h-4 items-center">
+              <div
+                className="group relative flex h-4 items-center"
+                // The time under the pointer, shown above the timeline: on hover, and while a finger drags.
+                onPointerMove={(event) => {
+                  if (!duration) return;
+                  const bar = event.currentTarget.getBoundingClientRect();
+                  const fraction = Math.min(Math.max((event.clientX - bar.left) / bar.width, 0), 1);
+                  setScrub({ x: fraction * bar.width, width: bar.width, time: fraction * duration });
+                }}
+                onPointerLeave={() => setScrub(null)}
+                onPointerCancel={() => setScrub(null)}
+              >
                 <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/25 transition-[height] group-hover:h-1.5">
                   <div className="absolute inset-y-0 left-0 bg-white/35" style={{ width: `${loaded}%` }} />
+                  {scrub && <div className="absolute inset-y-0 left-0 bg-white/30" style={{ width: scrub.x }} />}
                   <div className="absolute inset-y-0 left-0 bg-(--cg-accent)" style={{ width: `${played}%` }} />
                 </div>
+                {scrub && (
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute bottom-full mb-2.5 -translate-x-1/2 rounded-md bg-black/85 px-2 py-1 text-xs font-semibold text-white tabular-nums shadow-lg ring-1 ring-white/10"
+                    // Kept inside the bar at its ends.
+                    style={{ left: Math.min(Math.max(scrub.x, 26), scrub.width - 26) }}
+                  >
+                    {formatTime(scrub.time)}
+                  </span>
+                )}
                 <input
                   type="range"
                   aria-label="Seek"
