@@ -6,7 +6,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Bookmark, Bot, Folder, Home, Megaphone, Search, Users } from "lucide-react";
+import { Bookmark, Bot, EllipsisVertical, Folder, Home, Megaphone, Search, Users } from "lucide-react";
 import type { ChatTarget } from "@/core/ports/storage";
 import { folderName, ROOT } from "@/core/drive/view";
 import { useGlide } from "../useGlide";
@@ -31,28 +31,82 @@ export interface MenuEntry {
   disabled?: boolean;
 }
 
-/** Opens `items` on right-click (or long-press) of `children`. A null entry draws a divider. */
-export function RightClickMenu({ items, children }: { items: (MenuEntry | null)[]; children: ReactElement }) {
+/** How long a finger rests on an item before it counts as tap and hold. */
+const HOLD_MS = 450;
+/** A finger that moves this far is scrolling, not holding. */
+const HOLD_SLOP_PX = 10;
+
+/**
+ * Opens `items` on right-click (or long-press) of `children`. A null entry
+ * draws a divider. With `onLongPress`, a finger held on it does that instead,
+ * such as selecting a file; its ⋮ button (MoreButton) still opens the menu.
+ */
+export function RightClickMenu({
+  items,
+  children,
+  onLongPress,
+}: {
+  items: (MenuEntry | null)[];
+  children: ReactElement;
+  onLongPress?: () => void;
+}) {
   const root = useContext(ThemeRoot);
   const glide = useGlide(MENU_OPTIONS, MENU_GLIDE);
   /** The menu is open, opened by this trigger. */
   const open = useRef(false);
+  /** A finger held down for onLongPress: where it started, and its timer. */
+  const hold = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  /** The hold fired: the finger's lifting mustn't tap the item too. */
+  const held = useRef(false);
+  const endHold = () => {
+    if (hold.current) clearTimeout(hold.current.timer);
+    hold.current = null;
+  };
+  const fireHold = () => {
+    endHold();
+    if (held.current) return;
+    held.current = true;
+    navigator.vibrate?.(10);
+    onLongPress?.();
+  };
+  useEffect(() => endHold, []);
   return (
     <ContextMenu.Root onOpenChange={(value) => (open.current = value)}>
       <ContextMenu.Trigger
         asChild
-        // Menus nest (a file's inside the list's). A touch press starts a
-        // long-press timer in every trigger it reaches, so the innermost keeps
-        // it to itself; otherwise both menus open at once.
+        data-menu-trigger=""
         onPointerDown={(event) => {
-          if (event.pointerType === "touch") event.stopPropagation();
+          if (event.pointerType !== "touch") return;
+          // Menus nest (a file's inside the list's). A touch press starts a
+          // long-press timer in every trigger it reaches, so the innermost keeps
+          // it to itself; otherwise both menus open at once.
+          event.stopPropagation();
+          if (!onLongPress) return;
+          // Our own hold instead of the menu's: cancelling the event keeps the menu's timer from starting.
+          event.preventDefault();
+          held.current = false;
+          endHold();
+          hold.current = { x: event.clientX, y: event.clientY, timer: setTimeout(fireHold, HOLD_MS) };
+        }}
+        onPointerMove={(event) => {
+          const start = hold.current;
+          if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > HOLD_SLOP_PX) endHold();
+        }}
+        onPointerUp={endHold}
+        onPointerCancel={endHold}
+        onContextMenu={(event) => {
+          // Android opens a menu of its own on a held finger: that's the hold too.
+          if (!onLongPress || (event.nativeEvent as PointerEvent).pointerType !== "touch") return;
+          event.preventDefault();
+          fireHold();
         }}
         // Lifting the finger after a long-press makes the browser send mouse
         // events and a click (iOS Safari does too). They would focus the file
         // under the menu, which closes the menu, and select or open the file.
         // Cancelling the touch's end cancels all of them.
         onTouchEnd={(event) => {
-          if (open.current) event.preventDefault();
+          if (open.current || held.current) event.preventDefault();
+          held.current = false;
         }}
       >
         {children}
@@ -74,6 +128,47 @@ export function RightClickMenu({ items, children }: { items: (MenuEntry | null)[
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
+  );
+}
+
+const FROM_MORE_BUTTON = new WeakSet<Event>();
+
+/**
+ * Whether a right-click came from a ⋮ button: it opens the item's menu
+ * without selecting it, as a right-click or long-press does.
+ */
+export function fromMoreButton(event: { nativeEvent: Event }): boolean {
+  return FROM_MORE_BUTTON.has(event.nativeEvent);
+}
+
+/**
+ * The ⋮ button on phones and tablets: opens the right-click menu of the item
+ * it belongs to, under itself, as a tap where there's no right-click. The
+ * item is the RightClickMenu it sits in, or the one `find` names.
+ */
+export function MoreButton(props: { label: string; className?: string; find?: (button: HTMLElement) => Element | null }) {
+  const stop = (event: React.SyntheticEvent) => event.stopPropagation();
+  return (
+    <button
+      type="button"
+      aria-label={props.label}
+      // The item's own taps (select, open, drag, long-press) stay out of it.
+      onPointerDown={stop}
+      onTouchStart={stop}
+      onDoubleClick={stop}
+      onClick={(event) => {
+        event.stopPropagation();
+        const button = event.currentTarget;
+        const target = props.find ? props.find(button) : button.closest("[data-menu-trigger]");
+        const box = button.getBoundingClientRect();
+        const opening = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: box.left, clientY: box.bottom });
+        FROM_MORE_BUTTON.add(opening);
+        target?.dispatchEvent(opening);
+      }}
+      className={`hidden size-9 shrink-0 place-items-center rounded-full text-(--cg-muted) hover:bg-(--cg-field) hover:text-(--cg-text) max-sm:grid pointer-coarse:grid ${props.className ?? ""}`}
+    >
+      <EllipsisVertical className="size-[18px]" />
+    </button>
   );
 }
 

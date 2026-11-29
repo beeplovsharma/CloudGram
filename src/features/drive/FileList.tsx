@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type HTMLAttributes, type ReactElement } f
 import type { DriveItem } from "@/core/drive/types";
 import { Star } from "lucide-react";
 import { extensionBadge, formatModified, formatSize, hasPreview } from "@/core/drive/view";
+import { MoreButton } from "./menus";
 
 interface FileListProps {
   files: DriveItem[];
@@ -165,7 +166,7 @@ export function FileTable(props: FileListProps) {
           role="row"
           className={`cg-row cg-glass-hover ${COLUMNS} mx-2 h-14 rounded-2xl pr-[17px] pl-[10px] select-none`}
         >
-          <span role="cell" className="flex min-w-0 items-center gap-3 pr-3">
+          <span role="cell" className="flex min-w-0 items-center gap-3 pr-3 max-sm:pr-0">
             <Preview file={file} load={thumbnail} className="h-9 w-11 rounded-xl" />
             <span className="min-w-0">
               <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold" title={file.name}>
@@ -180,6 +181,7 @@ export function FileTable(props: FileListProps) {
                 <span className="hidden truncate text-xs text-(--cg-muted) md:block">{inFolder(file)}</span>
               )}
             </span>
+            {props.wrap && <MoreButton label={`More for ${file.name}`} className="ml-auto -mr-2" />}
           </span>
           <span role="cell" className={`${META} hidden md:block`}>{file.owner ?? "You"}</span>
           <span role="cell" className={`${META} hidden md:block`}>
@@ -207,6 +209,7 @@ export function FileGrid(props: FileListProps) {
           <p className="mt-2.5 flex min-w-0 items-center gap-1.5 px-1.5 text-sm font-semibold" title={file.name}>
             <span className="truncate">{file.name}</span>
             {file.starred && <StarMark />}
+            {props.wrap && <MoreButton label={`More for ${file.name}`} className="-my-2 -mr-2 ml-auto" />}
           </p>
           <p className={`${META} px-1.5 pb-0.5`}>
             {[formatSize(file.size), formatModified(file.modifiedAt, now), inFolder(file)].filter(Boolean).join(" · ")}

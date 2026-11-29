@@ -33,7 +33,6 @@ const ROUND =
 
 export function TopBar({ query, onQuery, dark, onToggleTheme, onOpenMenu, newMenu }: TopBarProps) {
   const ThemeIcon = dark ? Sun : Moon;
-  const glide = useGlide(MENU_OPTIONS, MENU_GLIDE);
   return (
     <header className="cg-panel flex h-[60px] shrink-0 items-center gap-2 rounded-full pr-[7px] pl-[9px]">
       <button
@@ -85,40 +84,62 @@ export function TopBar({ query, onQuery, dark, onToggleTheme, onOpenMenu, newMen
         </AnimatePresence>
       </button>
 
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
+      {/* On phones it floats at the bottom right instead (NewButton floating). */}
+      <NewButton newMenu={newMenu} className="max-sm:hidden" />
+    </header>
+  );
+}
+
+/**
+ * The New button and its menu: upload files, upload a folder, new folder.
+ * In the top bar on wider screens; on phones a round button floating at the
+ * bottom right, in thumb reach, opening upwards.
+ */
+export function NewButton({ newMenu, floating = false, className = "" }: { newMenu: NewMenuActions; floating?: boolean; className?: string }) {
+  const glide = useGlide(MENU_OPTIONS, MENU_GLIDE);
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        {floating ? (
           <button
             type="button"
             aria-label="New"
-            className="cg-glow flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-(--cg-accent) px-0 text-sm font-semibold text-(--cg-on-accent) hover:brightness-105 max-sm:w-11 sm:px-[21px]"
+            className={`cg-glow grid size-14 place-items-center rounded-full bg-(--cg-accent) text-(--cg-on-accent) shadow-lg hover:brightness-105 ${className}`}
           >
-            <Plus className="size-[18px] sm:size-4" strokeWidth={2.2} />
-            {/* Icon only on phones, leaving search the room. */}
-            <span className="max-sm:hidden">New</span>
+            <Plus className="size-6" strokeWidth={2.2} />
           </button>
-        </DropdownMenu.Trigger>
-        {/* No portal: the menu stays inside .cg so it inherits the theme colours. */}
-        <DropdownMenu.Content ref={glide.ref} align="end" sideOffset={10} className="cg-panel cg-menu relative z-50 w-56 rounded-2xl p-1.5">
-          {glide.pill}
-          <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onUpload} onSelect={newMenu.onUpload}>
-            <Upload className="size-4" />
-            Upload files
-          </DropdownMenu.Item>
-          <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onUploadFolder} onSelect={newMenu.onUploadFolder}>
-            <FolderUp className="size-4" />
-            Upload folder
-          </DropdownMenu.Item>
-          <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onNewFolder} onSelect={newMenu.onNewFolder}>
-            <FolderPlus className="size-4" />
-            New folder
-          </DropdownMenu.Item>
-          {newMenu.note && (
-            <DropdownMenu.Label className="px-3 py-2 text-xs text-(--cg-muted)">
-              {newMenu.note}
-            </DropdownMenu.Label>
-          )}
-        </DropdownMenu.Content>
-      </DropdownMenu.Root>
-    </header>
+        ) : (
+          <button
+            type="button"
+            aria-label="New"
+            className={`cg-glow flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-(--cg-accent) px-[21px] text-sm font-semibold text-(--cg-on-accent) hover:brightness-105 ${className}`}
+          >
+            <Plus className="size-4" strokeWidth={2.2} />
+            New
+          </button>
+        )}
+      </DropdownMenu.Trigger>
+      {/* No portal: the menu stays inside .cg so it inherits the theme colours. */}
+      <DropdownMenu.Content ref={glide.ref} align="end" side={floating ? "top" : "bottom"} sideOffset={10} className="cg-panel cg-menu relative z-50 w-56 rounded-2xl p-1.5">
+        {glide.pill}
+        <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onUpload} onSelect={newMenu.onUpload}>
+          <Upload className="size-4" />
+          Upload files
+        </DropdownMenu.Item>
+        <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onUploadFolder} onSelect={newMenu.onUploadFolder}>
+          <FolderUp className="size-4" />
+          Upload folder
+        </DropdownMenu.Item>
+        <DropdownMenu.Item className={MENU_ITEM} disabled={!newMenu.onNewFolder} onSelect={newMenu.onNewFolder}>
+          <FolderPlus className="size-4" />
+          New folder
+        </DropdownMenu.Item>
+        {newMenu.note && (
+          <DropdownMenu.Label className="px-3 py-2 text-xs text-(--cg-muted)">
+            {newMenu.note}
+          </DropdownMenu.Label>
+        )}
+      </DropdownMenu.Content>
+    </DropdownMenu.Root>
   );
 }

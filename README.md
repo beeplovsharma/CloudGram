@@ -134,12 +134,14 @@ account sees the same drive.
   under each file, and Add to My Drive puts the files back in the same
   folders inside the target. Older versions see the files without folders.
 - **Phones and touch:** below 640 px the list drops its columns and shows
-  size, date and owner under each name, New becomes a round + button, menus
-  open as a sheet along the bottom, and the selection bar and transfers
-  panel sit at the bottom, clear of the home indicator. Long-press a file for
-  its menu; Select there starts a selection, and each tap then adds or
-  removes a file. The selection box and dragging are for a mouse or pen only,
-  so a finger scrolls and long-presses as expected. The viewer changes file
+  size, date and owner under each name, New becomes a round + button
+  floating at the bottom right, menus open as a sheet along the bottom, and
+  the selection bar and transfers panel sit at the bottom, clear of the home
+  indicator. Each file and folder has a ⋮ button for its menu (on touch
+  screens). Tap and hold a file to select it; each tap then adds or removes
+  a file. Folders open their menu on a held finger. The selection box and
+  dragging are for a mouse or pen only, so a finger scrolls and holds as
+  expected. The viewer changes file
   with a sideways swipe. Text fields use 16 px type on phones, as iOS zooms
   into smaller ones, and hover effects apply only where there is a pointer.
 - **iPhone:** Add to Home Screen gives a CloudGram icon and opens full

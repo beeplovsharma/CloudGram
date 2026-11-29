@@ -52,6 +52,7 @@ import {
   NameDialog,
   SendDialog,
   RightClickMenu,
+  fromMoreButton,
   ThemeRoot,
   type ConfirmRequest,
   type SendRequest,
@@ -69,7 +70,7 @@ import { subtitlesFor } from "@/core/drive/subtitles";
 import { VaultGate, VaultPasswordForm, VaultRemoveForm } from "./VaultGate";
 import { sectionLabel } from "./sections";
 import { Sidebar } from "./Sidebar";
-import { TopBar, type NewMenuActions } from "./TopBar";
+import { TopBar, type NewMenuActions, NewButton } from "./TopBar";
 import { UploadPanel, type UploadActions } from "./UploadPanel";
 import { GLIDE, POP } from "../motion";
 import { SlidingPill } from "../SlidingPill";
@@ -524,6 +525,16 @@ export function DriveScreen(props: DriveScreenProps) {
   const selectedFiles = useMemo(() => files.filter((file) => selected.has(file.id)), [files, selected]);
   const clearSelection = () => setSelected(new Set());
 
+  /** Tap and hold on a phone: selects the file (or unselects it), after which each tap adds or removes one. */
+  const holdToSelect = (file: DriveItem) => {
+    anchor.current = file.id;
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(file.id) && next.size > 1) next.delete(file.id);
+      else next.add(file.id);
+      return next;
+    });
+  };
   /** A click on a file: select it alone (and open media), toggle it, or select a range. */
   const pick = (file: DriveItem, keys: PickKeys) => {
     // On a phone, once something is selected, each tap adds or removes a file.
@@ -534,6 +545,11 @@ export function DriveScreen(props: DriveScreenProps) {
     if (from >= 0 && to >= 0) {
       const ids = files.slice(Math.min(from, to), Math.max(from, to) + 1).map((f) => f.id);
       setSelected((current) => new Set([...(toggle ? current : []), ...ids]));
+      return;
+    }
+    // On a phone, a plain tap never selects: it opens what can be opened. Tap and hold selects.
+    if (keys.touch && !toggle && !range) {
+      if (openFile && canOpen(file)) openFile(file);
       return;
     }
     anchor.current = file.id;
@@ -728,7 +744,7 @@ export function DriveScreen(props: DriveScreenProps) {
   const startMarquee = (event: ReactPointerEvent<HTMLElement>) => {
     const main = mainRef.current;
     const target = event.target as HTMLElement;
-    // A finger on empty space scrolls; selecting by touch goes through long-press.
+    // A finger on empty space scrolls; selecting by touch is tap and hold.
     if (event.button !== 0 || !main || event.pointerType !== "mouse") return;
     // Menus and dialogs render elsewhere in the page, but React still bubbles
     // their presses through here. Treating a menu click as a click on empty
@@ -899,7 +915,7 @@ export function DriveScreen(props: DriveScreenProps) {
     const open: MenuEntry[] = [
       ...(openFile && canOpen(file) ? [{ label: "Open", icon: <Play className="size-4" />, onSelect: () => openFile(file) }] : []),
       {
-        // How selecting starts on a phone: long-press, Select, then tap more.
+        // Selecting from the menu; on a phone, tap and hold does it too.
         label: "Select",
         icon: <CheckSquare className="size-4" />,
         onSelect: () => {
@@ -1263,7 +1279,7 @@ export function DriveScreen(props: DriveScreenProps) {
         : section === "archive"
         ? "No archived files. Archive files to keep them out of the way without deleting them."
         : section === "starred"
-          ? "No starred files yet. Right-click a file, or long-press it on a phone, and choose Add to Starred."
+          ? "No starred files yet. Right-click a file, or tap ⋮ beside it on a phone, and choose Add to Starred."
           : onUpload
           ? "No files here yet. Drop files here, or choose New > Upload files."
           : "No files here yet.";
@@ -1331,7 +1347,7 @@ export function DriveScreen(props: DriveScreenProps) {
           ref={mainRef}
           onPointerDown={startMarquee}
           {...dropHandlers}
-          className={`relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-1 pb-4 lg:-ml-4 lg:pr-10 lg:pl-6 ${selectedFiles.length ? "max-sm:pb-24" : ""} ${dragging ? "rounded-[32px] outline-2 outline-dashed outline-(--cg-accent) -outline-offset-4" : ""}`}
+          className={`relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-1 pb-4 lg:-ml-4 lg:pr-10 lg:pl-6 max-sm:pb-24 ${dragging ? "rounded-[32px] outline-2 outline-dashed outline-(--cg-accent) -outline-offset-4" : ""}`}
         >
           <div className="mt-6 flex min-h-[46px] items-center justify-between gap-3">
             {selectedFiles.length > 0 && (
@@ -1615,8 +1631,8 @@ export function DriveScreen(props: DriveScreenProps) {
                 now={new Date()}
                 itemProps={(file) => ({
                   // Right-clicking outside the selection acts on that file alone, as file managers do.
-                  onContextMenu: () => {
-                    if (selected.has(file.id)) return;
+                  onContextMenu: (event: React.MouseEvent) => {
+                    if (selected.has(file.id) || fromMoreButton(event)) return;
                     anchor.current = file.id;
                     setSelected(new Set([file.id]));
                   },
@@ -1638,7 +1654,9 @@ export function DriveScreen(props: DriveScreenProps) {
                     : {}),
                 })}
                 wrap={(file, node) => (
-                  <RightClickMenu key={file.id} items={fileMenu(file)}>{node}</RightClickMenu>
+                  <RightClickMenu key={file.id} items={fileMenu(file)} onLongPress={() => holdToSelect(file)}>
+                    {node}
+                  </RightClickMenu>
                 )}
               />
             ) : (
@@ -1654,6 +1672,15 @@ export function DriveScreen(props: DriveScreenProps) {
         </main>
         </RightClickMenu>
       </div>
+
+      {/* New, in thumb reach on phones; the selection's toolbar takes its place while files are selected. */}
+      {selectedFiles.length === 0 && (
+        <NewButton
+          newMenu={newMenu}
+          floating
+          className="fixed right-4 bottom-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))] z-30 sm:hidden"
+        />
+      )}
 
       {onUpload && (
         <input
