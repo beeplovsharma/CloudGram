@@ -2,8 +2,9 @@
 #
 # - Pushing a tag such as v0.1.0 builds them all into a DRAFT pre-release with
 #   every installer attached. Nothing is public until you publish the draft.
-# - Running it by hand (Actions → Release → Run workflow) builds them all and
-#   keeps the installers as run artifacts, without making a release.
+# - Running it by hand (Actions → Release → Run workflow), or pushing to a
+#   ci/… branch, builds them all and keeps the installers as run artifacts,
+#   without making a release.
 #
 # Signing, once you have it, comes from repository secrets:
 #   Android: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS
@@ -16,6 +17,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    # Test builds of every app, without a release: push to a ci/… branch.
+    branches: ["ci/**"]
   workflow_dispatch:
 
 permissions:
