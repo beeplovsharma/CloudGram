@@ -64,6 +64,8 @@ import { FolderCards, type FolderPickKeys } from "./FolderCards";
 import { droppedTree, fromFolderPicker, type FolderFile, type PickedTree } from "./folderUpload";
 import { MediaViewer } from "./MediaViewer";
 import { UpdateCard } from "./UpdateCard";
+import { PendingCard } from "./PendingCard";
+import { AboutDialog } from "./AboutDialog";
 import { CircleReveal } from "./CircleReveal";
 import { useBackNavigation } from "./useBackNavigation";
 import type { SubtitleSource } from "./VideoPlayer";
@@ -144,6 +146,16 @@ export interface DriveScreenProps {
     error: string | null;
   };
   /** Plays images, videos and audio: a URL for the file, or null when it can't. */
+  /** Transfers that didn't finish when the app last closed, to offer again. */
+  pending?: {
+    items: (
+      | { kind: "upload"; key: string; name: string; size: number; folder: string }
+      | { kind: "download"; key: string; name: string; size: number; fileId: string }
+    )[];
+    /** These were restarted: stop offering them. */
+    resolve: (keys: string[]) => void;
+    discard: () => void;
+  };
   /** The desktop app's updates; absent on the web. */
   appUpdate?: {
     version: string | null;
@@ -260,6 +272,7 @@ export function DriveScreen(props: DriveScreenProps) {
   const [folder, setFolder] = useState(ROOT);
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   /** Where the menu button is: on phones the sidebar opens out of it in a circle, and closes back into it. */
   const [menuOrigin, setMenuOrigin] = useState({ x: 32, y: 40 });
   const [dragging, setDragging] = useState(false);
@@ -578,8 +591,47 @@ export function DriveScreen(props: DriveScreenProps) {
       { id: "vault", open: vaultPrompt !== null, close: () => setVaultPrompt(null) },
       { id: "password", open: changingPassword, close: () => setChangingPassword(false) },
       { id: "remove-password", open: removingPassword, close: () => setRemovingPassword(false) },
+      { id: "about", open: aboutOpen, close: () => setAboutOpen(false) },
     ]
   );
+
+  /** Re-picking files for uploads that didn't finish. */
+  const pendingPicker = useRef<HTMLInputElement>(null);
+  const pending = props.pending;
+  /** Downloads that didn't finish: again, for those still in the drive. */
+  const resumePendingDownloads = () => {
+    if (!pending || !onDownloadMany) return;
+    const wanted = pending.items.filter((entry) => entry.kind === "download");
+    const present = new Set(items.map((item) => item.id));
+    const ids = wanted.flatMap((entry) => (entry.kind === "download" && present.has(entry.fileId) ? [entry.fileId] : []));
+    pending.resolve(wanted.map((entry) => entry.key));
+    const gone = wanted.length - ids.length;
+    if (gone) setNotice({ text: `${gone === 1 ? "1 file is" : `${gone} files are`} no longer in your drive.`, error: false });
+    if (ids.length) void onDownloadMany(ids).catch(reportError);
+  };
+  /** Files picked again for uploads that didn't finish: matched by name and size, each back to its folder. */
+  const finishPendingUploads = (picked: File[]) => {
+    if (!pending || !onUploadToDrive) return;
+    const byFolder = new Map<string, File[]>();
+    const matched: string[] = [];
+    const left = [...picked];
+    for (const entry of pending.items) {
+      if (entry.kind !== "upload") continue;
+      const index = left.findIndex((file) => file.name === entry.name && file.size === entry.size);
+      if (index < 0) continue;
+      const [file] = left.splice(index, 1);
+      byFolder.set(entry.folder, [...(byFolder.get(entry.folder) ?? []), file]);
+      matched.push(entry.key);
+    }
+    for (const [target, files] of byFolder) onUploadToDrive(files, target);
+    pending.resolve(matched);
+    if (left.length) {
+      setNotice({
+        text: `${left.length === 1 ? "1 file doesn’t" : `${left.length} files don’t`} match an unfinished upload, so ${left.length === 1 ? "it was" : "they were"} left out.`,
+        error: false,
+      });
+    }
+  };
 
   /** A click or tap on a folder card: select it alone, add or remove it, or (a plain tap on a phone) open it. */
   const pickFolder = (path: string, keys: FolderPickKeys) => {
@@ -1464,6 +1516,10 @@ export function DriveScreen(props: DriveScreenProps) {
     onSection: (next: Section) => open(next),
     onFolder: openFolder,
     onLogout,
+    onAbout: () => {
+      setMenuOpen(false);
+      setAboutOpen(true);
+    },
     app: appUpdate && {
       version: appUpdate.version,
       checking: appUpdate.checking,
@@ -1693,6 +1749,14 @@ export function DriveScreen(props: DriveScreenProps) {
             <VaultGate key={vault.status} mode={vault.status === "none" ? "none" : "locked"} onSetUp={vault.setUp} onUnlock={vault.unlock} />
           ) : (
           <>
+          {pending && section === "my-files" && !searching && (
+            <PendingCard
+              items={pending.items}
+              onResumeDownloads={onDownloadMany ? resumePendingDownloads : undefined}
+              onChooseUploads={onUploadToDrive ? () => pendingPicker.current?.click() : undefined}
+              onDiscard={pending.discard}
+            />
+          )}
           {folders.length > 0 && (
             <section aria-label="Folders">
               <h2 className={LABEL}>Folders</h2>
@@ -1877,6 +1941,19 @@ export function DriveScreen(props: DriveScreenProps) {
         />
       )}
 
+      {pending && onUploadToDrive && (
+        <input
+          ref={pendingPicker}
+          type="file"
+          multiple
+          hidden
+          onChange={(event) => {
+            const files = [...(event.target.files ?? [])];
+            event.target.value = "";
+            finishPendingUploads(files);
+          }}
+        />
+      )}
       {onUpload && (
         <input
           ref={picker}
@@ -2002,6 +2079,7 @@ export function DriveScreen(props: DriveScreenProps) {
           embedded={media.embedded}
         />
       )}
+      <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} version={appUpdate?.version} />
       {uploadActions && (
         <UploadPanel
           uploads={uploads}

@@ -3,15 +3,17 @@ import { createBrowserFileSaver } from "@/adapters/browser/fileSaver";
 import { createTauriFileSaver, isTauri } from "@/adapters/browser/tauriFileSaver";
 import { PLAY_IN_APP } from "@/features/drive/VideoPlayer";
 import { useAppUpdates } from "./useAppUpdates";
+import { usePendingTransfers } from "./pendingTransfers";
 import { createMediaStreamer } from "@/adapters/browser/mediaStream";
 import { openRemuxer } from "@/adapters/browser/remuxPlayback";
 import { createEmbeddedSubtitles, isMatroska, type EmbeddedSubtitles } from "@/adapters/browser/embeddedSubtitles";
 import { fromBrowserFile } from "@/adapters/browser/localFile";
+import { receivesShares, takeSharedFiles } from "@/adapters/browser/sharedFiles";
 import { buildSampleDrive } from "@/adapters/sample/sampleDrive";
 import { DEMO_NOTICES } from "@/adapters/telegram/demoAuth";
 import { DriveController } from "@/core/drive/controller";
 import type { DriveItem } from "@/core/drive/types";
-import { fileKind, mediaType, storageByKind, totalBytes } from "@/core/drive/view";
+import { fileKind, mediaType, ROOT, storageByKind, totalBytes } from "@/core/drive/view";
 import { MAX_SUBTITLE_BYTES } from "@/core/drive/subtitles";
 import { LoginScreen } from "@/features/auth/LoginScreen";
 import { DriveScreen } from "@/features/drive/DriveScreen";
@@ -37,6 +39,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
       }), [sample]);
   const state = useSyncExternalStore(drive.subscribe, drive.getState);
   const updates = useAppUpdates();
+  const pendingTransfers = usePendingTransfers(state.uploads, state.downloads);
   // Images, videos and audio stream from Telegram as they play.
   const media = useMemo(() => {
     const streamer = createMediaStreamer();
@@ -91,6 +94,21 @@ function Drive({ preferences }: { preferences: Preferences }) {
     return drive.cancelAll;
   }, [drive]);
   useEffect(() => drive.setSpeed(preferences.uploadSpeed), [drive, preferences.uploadSpeed]);
+  // Android: files shared to CloudGram (Share → CloudGram) upload to My Drive, once the drive is loaded:
+  // those that opened the app, and those shared while it was open, taken as it comes back to the front.
+  const driveReady = state.status === "ready";
+  useEffect(() => {
+    if (!receivesShares || !driveReady) return;
+    const take = () => {
+      if (document.visibilityState !== "visible") return;
+      void takeSharedFiles()
+        .then((files) => files.length && drive.upload(files, ROOT))
+        .catch((error: unknown) => console.warn("Couldn’t take shared files", error));
+    };
+    take();
+    document.addEventListener("visibilitychange", take);
+    return () => document.removeEventListener("visibilitychange", take);
+  }, [drive, driveReady]);
   // An open Vault locks itself after a while without use, and when the app is put away for long.
   const vaultOpen = state.vault.status === "unlocked";
   useEffect(() => {
@@ -128,6 +146,11 @@ function Drive({ preferences }: { preferences: Preferences }) {
 
   return (
     <DriveScreen
+      pending={
+        pendingTransfers.pending.length && state.status === "ready"
+          ? { items: pendingTransfers.pending, resolve: pendingTransfers.resolve, discard: pendingTransfers.discard }
+          : undefined
+      }
       appUpdate={
         updates
           ? { ...updates, available: updates.available?.version ?? null }
