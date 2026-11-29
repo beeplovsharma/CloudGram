@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The app's window: save dialogs, and writing downloads where the user chose to save them.",
+  "description": "The app's window: save dialogs, writing downloads where the user chose to save them, and opening web links in the browser.",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -9,6 +9,8 @@
     "dialog:allow-open",
     "fs:allow-open",
     "fs:allow-write",
-    "fs:allow-remove"
+    "fs:allow-remove",
+    "opener:allow-open-url",
+    "opener:allow-default-urls"
   ]
 }
