@@ -14,6 +14,7 @@
  */
 import { AuthError } from "../ports/telegramAuth";
 import { SaveCancelled, type FileSaver, type FileSink, type FolderTarget } from "../ports/fileSaver";
+import { forgetfulResumeStore, type ResumeStore } from "../ports/resumeStore";
 import type { ByteSource, ChatTarget, LocalFile, SendPart, StorageChannel, TransferSpeed, TransferStats } from "../ports/storage";
 import { describeError } from "../auth/messages";
 import { AutoSpeed, type SpeedChoice } from "./autoSpeed";
@@ -69,6 +70,8 @@ export interface UploadTask {
   error: string | null;
   /** Encrypting into, or decrypting out of, the vault: its name hides when the vault locks. */
   vault?: boolean;
+  /** Where the file can be opened again after a restart (LocalFile.origin); never for the vault. */
+  origin?: string;
 }
 
 export type DownloadStatus = "queued" | "downloading" | "paused" | "done" | "failed" | "cancelled";
@@ -122,6 +125,8 @@ export interface DriveOptions {
   saver?: FileSaver;
   /** PBKDF2 rounds for a new vault; fewer only to keep tests quick. */
   vaultRounds?: number;
+  /** Where upload progress is kept, so a file picked again after a restart carries on. */
+  resume?: ResumeStore;
 }
 
 /** What trashing or archiving a folder changed, so it can be undone. */
@@ -281,6 +286,13 @@ export class DriveController {
   private readonly thumbnails = new Map<number, Promise<Uint8Array | null>>();
   /** Parts already stored for unfinished uploads, kept to resume from. */
   private readonly stored = new Map<string, StoredPart[]>();
+  /**
+   * Each upload's key in the resume store, from what the file holds, so the
+   * same file picked again after a restart finds its progress. "" for one
+   * that isn't kept: vault files, and a file already uploading in another task.
+   */
+  private readonly resumeKeys = new Map<string, string>();
+  private readonly progressStore: ResumeStore;
   private loading: Promise<void> | null = null;
   private running = 0;
   private auto = new AutoSpeed();
@@ -298,6 +310,7 @@ export class DriveController {
   ) {
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.now = options.now ?? Date.now;
+    this.progressStore = options.resume ?? forgetfulResumeStore;
     this.parallel = Math.max(1, options.parallelUploads ?? PARALLEL_UPLOADS);
     this.saver = options.saver ?? null;
     this.vaultRounds = options.vaultRounds;
@@ -377,6 +390,7 @@ export class DriveController {
       status: "queued",
       error: null,
       ...(vault && { vault }),
+      ...(!vault && file.origin && { origin: file.origin }),
     };
     this.set({ uploads: [...this.state.uploads, task] });
   }
@@ -1384,7 +1398,14 @@ export class DriveController {
     const storedName = plan?.vault ? `vault-${task.id}.bin` : file.name;
     const storedType = plan?.vault ? "application/octet-stream" : file.type;
     const ranges = splitIntoParts(source.size, this.storage.files.maxPartBytes);
-    const parts = this.stored.get(task.id) ?? [];
+    const key = plan?.vault ? "" : await this.resumeKeyFor(task.id, file);
+    if (abort.signal.aborted) {
+      // Stopped while the file was read for its key.
+      this.aborts.delete(task.id);
+      if (this.task(task.id)?.status === "cancelled") await this.discardParts(task.id);
+      return;
+    }
+    const parts = this.stored.get(task.id) ?? this.keptParts(key, ranges);
     this.stored.set(task.id, parts);
     let done = sizeOf(parts);
     // Measured afresh each run: bytes sent before a pause say nothing about now.
@@ -1414,7 +1435,7 @@ export class DriveController {
           name: partName(storedName, index, ranges.length),
           type: storedType,
           source: sliceSource(source, range.offset, range.length),
-          resumeKey: `${task.id}/${index}`,
+          resumeKey: `${key || task.id}/${index}`,
           thumbnail: index === 0 ? (thumbnail ?? undefined) : undefined,
           signal: abort.signal,
           onProgress: (sent) => {
@@ -1423,6 +1444,7 @@ export class DriveController {
         });
         // Kept even if stopped meanwhile: a resume skips it, a cancel deletes it.
         parts.push({ messageId, size: range.length });
+        if (key) this.progressStore.set(`parts:${key}`, parts);
         done += range.length;
         if (!abort.signal.aborted) progress(done);
       }
@@ -1454,6 +1476,7 @@ export class DriveController {
       this.files.delete(task.id);
       this.stored.delete(task.id);
       this.plans.delete(task.id);
+      this.forgetResume(task.id);
       this.update(task.id, { status: "done" });
     } catch (error) {
       if (this.task(task.id)?.status === "cancelled") {
@@ -1487,9 +1510,41 @@ export class DriveController {
     if (orphans.length) await this.storage.files.deleteMessages(orphans).catch(() => {});
   }
 
+  /** The key `id`'s progress is kept under, worked out once: "" when it isn't kept. */
+  private async resumeKeyFor(id: string, file: LocalFile): Promise<string> {
+    // Nowhere to keep progress: no need to read the file for a key.
+    if (this.progressStore === forgetfulResumeStore) return "";
+    let key = this.resumeKeys.get(id);
+    if (key !== undefined) return key;
+    key = await fingerprint(file).catch(() => "");
+    // The same file uploading twice at once: only the first carries on after a restart.
+    if (key && [...this.resumeKeys.values()].includes(key)) key = "";
+    this.resumeKeys.set(id, key);
+    return key;
+  }
+
+  /** Parts stored before the app last closed, if they still match how the file splits. */
+  private keptParts(key: string, ranges: { length: number }[]): StoredPart[] {
+    if (!key) return [];
+    const kept = this.progressStore.get<StoredPart[]>(`parts:${key}`);
+    const fits =
+      Array.isArray(kept) &&
+      kept.length < ranges.length &&
+      kept.every((part, index) => Number.isInteger(part?.messageId) && part.size === ranges[index].length);
+    return fits ? kept.map(({ messageId, size }) => ({ messageId, size })) : [];
+  }
+
+  /** Done with an upload: its progress needn't be kept any longer. */
+  private forgetResume(id: string): void {
+    const key = this.resumeKeys.get(id);
+    this.resumeKeys.delete(id);
+    if (key) this.progressStore.delete(`parts:${key}`);
+  }
+
   private async discardParts(id: string): Promise<void> {
     const parts = this.stored.get(id);
     this.stored.delete(id);
+    this.forgetResume(id);
     if (parts?.length) {
       await this.storage.files.deleteMessages(parts.map((p) => p.messageId)).catch(() => {});
     }
@@ -1547,4 +1602,24 @@ interface DownloadJob {
   received: number;
   /** Where to create the file, when not through the saver's own dialog. */
   create?: () => Promise<FileSink>;
+}
+
+/** How much of each end of a file its fingerprint reads. */
+const FINGERPRINT_EDGE_BYTES = 64 * 1024;
+
+/**
+ * Tells one file from another without reading it all: its name, size, and
+ * the bytes at each end. The same file picked again gives the same one.
+ */
+async function fingerprint(file: LocalFile): Promise<string> {
+  const edge = Math.min(FINGERPRINT_EDGE_BYTES, file.size);
+  const head = await file.read(0, edge);
+  const tail = file.size > edge ? await file.read(file.size - edge, edge) : new Uint8Array(0);
+  const label = new TextEncoder().encode(`${file.name}\u0000${file.size}\u0000`);
+  const bytes = new Uint8Array(label.length + head.length + tail.length);
+  bytes.set(label, 0);
+  bytes.set(head, label.length);
+  bytes.set(tail, label.length + head.length);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest.subarray(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }

@@ -3,8 +3,9 @@
  * browser (or app) while they run, and offered again on the next start.
  *
  * Vault transfers are left out: their names must not sit in storage unencrypted.
- * Progress isn't kept, as a restarted transfer begins again from the start:
- * a download from Telegram, an upload from the file picked again.
+ * An upload picked again carries on where it stopped (the drive keeps its
+ * progress, see ResumeStore); a download starts over, as the file it was
+ * writing can't be reopened.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { DownloadTask, UploadTask } from "@/core/drive/controller";
@@ -15,6 +16,8 @@ export interface PendingUpload {
   name: string;
   size: number;
   folder: string;
+  /** Where the file can be opened again without the user (LocalFile.origin), when the platform can. */
+  origin?: string;
 }
 
 export interface PendingDownload {
@@ -42,7 +45,9 @@ function read(): PendingTransfer[] {
         typeof entry.key === "string" &&
         typeof entry.name === "string" &&
         typeof entry.size === "number" &&
-        ((entry.kind === "upload" && typeof entry.folder === "string") ||
+        ((entry.kind === "upload" &&
+          typeof entry.folder === "string" &&
+          (entry.origin === undefined || typeof entry.origin === "string")) ||
           (entry.kind === "download" && typeof entry.fileId === "string"))
     );
   } catch {
@@ -70,6 +75,8 @@ export interface PendingTransfers {
   resolve: (keys: string[]) => void;
   /** Forget them all. */
   discard: () => void;
+  /** These files couldn't be opened again: offer them to be picked instead. */
+  forgetOrigins: (keys: string[]) => void;
 }
 
 export function usePendingTransfers(uploads: readonly UploadTask[], downloads: readonly DownloadTask[]): PendingTransfers {
@@ -86,6 +93,7 @@ export function usePendingTransfers(uploads: readonly UploadTask[], downloads: r
           name: task.name,
           size: task.size,
           folder: task.folder,
+          ...(task.origin && { origin: task.origin }),
         })),
       ...downloads
         .filter((task) => DOWNLOADING.has(task.status) && !task.vault)
@@ -113,6 +121,12 @@ export function usePendingTransfers(uploads: readonly UploadTask[], downloads: r
     setPending((current) => current.filter((entry) => !done.has(entry.key)));
   }, []);
   const discard = useCallback(() => setPending([]), []);
+  const forgetOrigins = useCallback((keys: string[]) => {
+    const lost = new Set(keys);
+    setPending((current) =>
+      current.map((entry) => (entry.kind === "upload" && lost.has(entry.key) ? { ...entry, origin: undefined } : entry))
+    );
+  }, []);
 
-  return { pending, resolve, discard };
+  return { pending, resolve, discard, forgetOrigins };
 }

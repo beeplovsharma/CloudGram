@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { LocalFile } from "@/core/ports/storage";
 import { isTauri } from "./tauriFileSaver";
-import { makeThumbnail } from "./thumbnail";
+import { makeRangedThumbnail } from "./thumbnail";
 
 interface SharedEntry {
   id: number;
@@ -15,9 +15,6 @@ interface SharedEntry {
   size: number;
   type: string;
 }
-
-/** Images up to this size are read whole for a preview; larger ones, and videos, go without. */
-const PREVIEW_MAX_BYTES = 24 * 1024 * 1024;
 
 /** Only the Android app receives shares. */
 export const receivesShares = isTauri() && typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
@@ -34,19 +31,8 @@ function fromBase64(text: string): Uint8Array {
 function fromShared(entry: SharedEntry): LocalFile {
   const read = async (offset: number, length: number) =>
     fromBase64(await invoke<string>("shared_read", { id: entry.id, offset, length }));
-  return {
-    name: entry.name,
-    type: entry.type,
-    size: entry.size,
-    read,
-    thumbnail:
-      entry.type.startsWith("image/") && entry.size <= PREVIEW_MAX_BYTES
-        ? async () => {
-            const bytes = await read(0, entry.size);
-            return makeThumbnail(new File([bytes as Uint8Array<ArrayBuffer>], entry.name, { type: entry.type }));
-          }
-        : undefined,
-  };
+  const file = { name: entry.name, type: entry.type, size: entry.size, read };
+  return { ...file, thumbnail: () => makeRangedThumbnail(file) };
 }
 
 /** The files shared since the last call, each handed over once, even to calls at the same time. Empty outside the Android app. */

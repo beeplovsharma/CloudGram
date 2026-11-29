@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createMemoryStorage } from "@/adapters/memory/memoryStorage";
 import { AuthError } from "../../ports/telegramAuth";
 import type { LocalFile, StorageChannel } from "../../ports/storage";
+import type { ResumeStore } from "../../ports/resumeStore";
 import { SaveCancelled, type FileSaver } from "../../ports/fileSaver";
 import { encodeEntry } from "../catalog";
 import { childFolders, listFiles, totalBytes } from "../view";
@@ -306,6 +307,60 @@ describe("pausing and resuming", () => {
     await settled(drive);
     expect(drive.getState().uploads[0].status).toBe("done");
     expect(upload.mock.calls.map(([part]) => part.name)).toEqual(["big.bin.001", "big.bin.002", "big.bin.002", "big.bin.003"]);
+  });
+
+  describe("after a restart", () => {
+    function memoryStore(): ResumeStore & { kept: Map<string, unknown> } {
+      const kept = new Map<string, unknown>();
+      return {
+        kept,
+        get: <T,>(key: string) => kept.get(key) as T | undefined,
+        set: (key, value) => void kept.set(key, JSON.parse(JSON.stringify(value))),
+        delete: (key) => void kept.delete(key),
+        clear: () => kept.clear(),
+      };
+    }
+    function filled(name: string, size: number, byte: number): LocalFile {
+      return { name, type: "", size, read: async (_offset, length) => new Uint8Array(length).fill(byte) };
+    }
+    /** A first run that stores the first part, then fails, as if the page closed. */
+    async function stopAfterFirstPart(storage: StorageChannel, resume: ResumeStore) {
+      const real = storage.files.uploadPart;
+      vi.spyOn(storage.files, "uploadPart").mockImplementationOnce(real).mockRejectedValueOnce(new AuthError("network"));
+      const drive = new DriveController(storage, { newId: () => "first", now: () => 1000, resume });
+      drive.upload([filled("big.bin", 10, 7)], "/");
+      await settled(drive);
+      vi.restoreAllMocks();
+    }
+
+    it("carries on from the parts already stored when the same file is picked again", async () => {
+      const storage = createMemoryStorage({ maxPartBytes: 4 });
+      const resume = memoryStore();
+      await stopAfterFirstPart(storage, resume);
+
+      const upload = vi.spyOn(storage.files, "uploadPart");
+      const drive = new DriveController(storage, { newId: () => "second", now: () => 1000, resume });
+      drive.upload([filled("big.bin", 10, 7)], "/");
+      await settled(drive);
+      expect(drive.getState().uploads[0].status).toBe("done");
+      expect(upload.mock.calls.map(([part]) => part.name)).toEqual(["big.bin.002", "big.bin.003"]);
+      // The chunk keys come from the file, not the task: the same after a restart.
+      expect(upload.mock.calls[0][0].resumeKey).not.toContain("second");
+      expect(drive.getState().items[0]).toMatchObject({ name: "big.bin", size: 10 });
+      expect(resume.kept.size).toBe(0);
+    });
+
+    it("starts over for a different file with the same name and size", async () => {
+      const storage = createMemoryStorage({ maxPartBytes: 4 });
+      const resume = memoryStore();
+      await stopAfterFirstPart(storage, resume);
+
+      const upload = vi.spyOn(storage.files, "uploadPart");
+      const drive = new DriveController(storage, { newId: () => "second", now: () => 1000, resume });
+      drive.upload([filled("big.bin", 10, 9)], "/");
+      await settled(drive);
+      expect(upload.mock.calls.map(([part]) => part.name)).toEqual(["big.bin.001", "big.bin.002", "big.bin.003"]);
+    });
   });
 
   it("pauses and resumes everything at once", () => {
