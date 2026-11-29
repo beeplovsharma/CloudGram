@@ -62,6 +62,10 @@ import {
 import { FolderCards } from "./FolderCards";
 import { droppedTree, fromFolderPicker, type FolderFile, type PickedTree } from "./folderUpload";
 import { MediaViewer } from "./MediaViewer";
+import type { SubtitleSource } from "./VideoPlayer";
+import type { Remuxer } from "@/adapters/browser/remuxPlayback";
+import type { EmbeddedSubtitles } from "@/adapters/browser/embeddedSubtitles";
+import { subtitlesFor } from "@/core/drive/subtitles";
 import { VaultGate, VaultPasswordForm, VaultRemoveForm } from "./VaultGate";
 import { sectionLabel } from "./sections";
 import { Sidebar } from "./Sidebar";
@@ -136,7 +140,16 @@ export interface DriveScreenProps {
     error: string | null;
   };
   /** Plays images, videos and audio: a URL for the file, or null when it can't. */
-  media?: { open: (item: DriveItem) => Promise<string | null>; release: (url: string) => void };
+  media?: {
+    open: (item: DriveItem) => Promise<string | null>;
+    release: (url: string) => void;
+    /** A small file's bytes, such as subtitles. */
+    read: (item: DriveItem) => Promise<Uint8Array>;
+    /** Reads a video's tracks, to play it with another audio track. */
+    remux?: (item: DriveItem) => Promise<Remuxer | null>;
+    /** Subtitles inside an MKV or WebM video while it's open. */
+    embedded?: (item: DriveItem) => EmbeddedSubtitles | null;
+  };
   transfer?: TransferStats | null;
   uploadSpeed?: { choice: SpeedChoice; active: TransferSpeed };
   onUploadSpeedChange?: (choice: SpeedChoice) => void;
@@ -480,6 +493,20 @@ export function DriveScreen(props: DriveScreenProps) {
   const openFile = media ? (file: DriveItem) => canOpen(file) && setViewing(file) : undefined;
   /** What the viewer steps through: the openable files in view, in order. */
   const viewable = useMemo(() => (media ? files.filter(canOpen) : []), [media, files]);
+  /** Subtitle files beside a video, wherever it was opened from. */
+  const videoSubtitles = useMemo(
+    () =>
+      media &&
+      ((video: DriveItem): SubtitleSource[] =>
+        subtitlesFor(video, video.sentTo ? sent : items).map(({ file, tag, matched }) => ({
+          id: file.id,
+          fileName: file.name,
+          tag,
+          matched,
+          read: () => media.read(file),
+        }))),
+    [media, items, sent]
+  );
 
   // Locking the Vault closes any of its files on screen.
   useEffect(() => {
@@ -1733,6 +1760,9 @@ export function DriveScreen(props: DriveScreenProps) {
           release={media.release}
           thumbnail={thumbnail}
           onDownload={onDownload ? startDownload : undefined}
+          subtitles={videoSubtitles}
+          remux={media.remux}
+          embedded={media.embedded}
         />
       )}
       {uploadActions && (

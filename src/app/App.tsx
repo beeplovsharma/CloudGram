@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { createBrowserFileSaver } from "@/adapters/browser/fileSaver";
 import { createMediaStreamer } from "@/adapters/browser/mediaStream";
+import { openRemuxer } from "@/adapters/browser/remuxPlayback";
+import { createEmbeddedSubtitles, isMatroska, type EmbeddedSubtitles } from "@/adapters/browser/embeddedSubtitles";
 import { fromBrowserFile } from "@/adapters/browser/localFile";
 import { buildSampleDrive } from "@/adapters/sample/sampleDrive";
 import { DEMO_NOTICES } from "@/adapters/telegram/demoAuth";
 import { DriveController } from "@/core/drive/controller";
 import type { DriveItem } from "@/core/drive/types";
-import { mediaType, storageByKind, totalBytes } from "@/core/drive/view";
+import { fileKind, mediaType, storageByKind, totalBytes } from "@/core/drive/view";
+import { MAX_SUBTITLE_BYTES } from "@/core/drive/subtitles";
 import { LoginScreen } from "@/features/auth/LoginScreen";
 import { DriveScreen } from "@/features/drive/DriveScreen";
 import { usePreferences } from "./preferences";
@@ -33,15 +36,45 @@ function Drive({ preferences }: { preferences: Preferences }) {
   // Images, videos and audio stream from Telegram as they play.
   const media = useMemo(() => {
     const streamer = createMediaStreamer();
+    /** Subtitles inside the MKV and WebM videos open now, by file id, and which URL each came with. */
+    const embedded = new Map<string, EmbeddedSubtitles>();
+    const embeddedByUrl = new Map<string, string>();
+    /** Reads of a file, passed by its embedded subtitles on the way. */
+    const reader = (item: DriveItem) => (start: number, end: number, signal?: AbortSignal) => {
+      const chunks = drive.readRange(item, start, end, signal);
+      return embedded.get(item.id)?.tap(start, chunks) ?? chunks;
+    };
     return {
-      open: (item: DriveItem) =>
-        streamer.open({
-          name: item.name,
-          size: item.size,
-          type: mediaType(item),
-          read: (start, end, signal) => drive.readRange(item, start, end, signal),
-        }),
-      release: streamer.close,
+      async open(item: DriveItem) {
+        const watch = fileKind(item) === "videos" && isMatroska(item.name, mediaType(item)) && !embedded.has(item.id);
+        if (watch) {
+          embedded.set(
+            item.id,
+            createEmbeddedSubtitles(item.size, (start, end) => collectBytes(drive.readRange(item, start, end), end - start))
+          );
+        }
+        const url = await streamer.open({ name: item.name, size: item.size, type: mediaType(item), read: reader(item) });
+        if (url && watch) embeddedByUrl.set(url, item.id);
+        else if (watch) {
+          embedded.get(item.id)?.close();
+          embedded.delete(item.id);
+        }
+        return url;
+      },
+      release(url: string) {
+        streamer.close(url);
+        const id = embeddedByUrl.get(url);
+        if (id === undefined) return;
+        embeddedByUrl.delete(url);
+        embedded.get(id)?.close();
+        embedded.delete(id);
+      },
+      embedded: (item: DriveItem) => embedded.get(item.id) ?? null,
+      remux: (item: DriveItem) => openRemuxer({ size: item.size, read: reader(item) }),
+      async read(item: DriveItem) {
+        if (item.size > MAX_SUBTITLE_BYTES) throw new RangeError("Too large");
+        return collectBytes(drive.readRange(item, 0, item.size), item.size);
+      },
     };
   }, [drive]);
   useEffect(() => {
@@ -201,4 +234,16 @@ export function App() {
       notice={demoMode ? DEMO_NOTICES[state.step] : undefined}
     />
   );
+}
+
+/** A read gathered into one array of bytes. */
+async function collectBytes(chunks: AsyncIterable<Uint8Array>, length: number): Promise<Uint8Array> {
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for await (const chunk of chunks) {
+    bytes.set(chunk.subarray(0, length - at), at);
+    at += chunk.length;
+    if (at >= length) break;
+  }
+  return bytes.subarray(0, Math.min(at, length));
 }

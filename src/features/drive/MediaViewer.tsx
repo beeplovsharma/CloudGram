@@ -1,15 +1,19 @@
 /**
  * Plays an image, video or song from the drive over the page. The file
  * streams as it plays (see adapters/browser/mediaStream), so a large video
- * starts at once and seeking fetches only what is needed. Arrow keys move
+ * starts at once and seeking fetches only what is needed. Videos play in
+ * VideoPlayer, with subtitles, audio tracks and speed. Arrow keys move
  * between the files in view.
  */
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChevronLeft, ChevronRight, Download, Music, X } from "lucide-react";
 import type { DriveItem } from "@/core/drive/types";
 import { fileKind, formatSize, mediaType } from "@/core/drive/view";
 import { ThemeRoot } from "./menus";
+import { VideoPlayer, type SubtitleSource } from "./VideoPlayer";
+import type { Remuxer } from "@/adapters/browser/remuxPlayback";
+import type { EmbeddedSubtitles } from "@/adapters/browser/embeddedSubtitles";
 
 export interface MediaViewerProps {
   /** The files that can be stepped through, in list order. */
@@ -24,7 +28,15 @@ export interface MediaViewerProps {
   /** The file's preview, shown while it loads. */
   thumbnail?: (file: DriveItem) => Promise<Uint8Array | null>;
   onDownload?: (id: string) => void;
+  /** Subtitle files that go with a video. */
+  subtitles?: (video: DriveItem) => SubtitleSource[];
+  /** Reads a video's tracks, to play it with another audio track. */
+  remux?: (video: DriveItem) => Promise<Remuxer | null>;
+  /** Subtitles inside an MKV or WebM video, once it's open. */
+  embedded?: (video: DriveItem) => EmbeddedSubtitles | null;
 }
+
+const NO_SUBTITLES: SubtitleSource[] = [];
 
 type Load = { status: "loading" } | { status: "ready"; url: string } | { status: "unplayable" };
 
@@ -34,7 +46,7 @@ const ICON_BUTTON =
 const SWIPE_PX = 50;
 
 export function MediaViewer(props: MediaViewerProps) {
-  const { files, current, onChange, open, release, thumbnail, onDownload } = props;
+  const { files, current, onChange, open, release, thumbnail, onDownload, subtitles, remux, embedded } = props;
   const root = useContext(ThemeRoot);
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [poster, setPoster] = useState<string | null>(null);
@@ -84,7 +96,7 @@ export function MediaViewer(props: MediaViewerProps) {
     if (!current) return;
     const onKey = (event: KeyboardEvent) => {
       // Left and right seek inside a focused player instead.
-      if ((event.target as HTMLElement | null)?.closest("video, audio")) return;
+      if ((event.target as HTMLElement | null)?.closest("video, audio, [data-player]")) return;
       if (event.key === "ArrowLeft") step(-1);
       if (event.key === "ArrowRight") step(1);
     };
@@ -94,6 +106,50 @@ export function MediaViewer(props: MediaViewerProps) {
 
   const kind = current ? fileKind(current) : null;
   const unplayable = () => setLoad({ status: "unplayable" });
+  const videoSubtitles = useMemo(
+    () => (current && kind === "videos" && subtitles ? subtitles(current) : NO_SUBTITLES),
+    [current, kind, subtitles]
+  );
+  const videoRemux = useMemo(
+    () => (current && kind === "videos" && remux ? () => remux(current) : undefined),
+    [current, kind, remux]
+  );
+  /** A video fills the page, with the title bar and arrows over it while its controls show. */
+  const fullVideo = Boolean(current && load.status === "ready" && kind === "videos");
+
+  const titleBar = (
+    <>
+      <div className="min-w-0 flex-1">
+        <Dialog.Title className="truncate text-sm font-semibold">{current?.name}</Dialog.Title>
+        <p className="text-xs text-white/60">
+          {current && formatSize(current.size)}
+          {files.length > 1 && index >= 0 && ` · ${index + 1} of ${files.length}`}
+        </p>
+      </div>
+      {current && onDownload && (
+        <button type="button" aria-label={`Download ${current.name}`} onClick={() => onDownload(current.id)} className={ICON_BUTTON}>
+          <Download className="size-5" />
+        </button>
+      )}
+      <Dialog.Close aria-label="Close" className={ICON_BUTTON}>
+        <X className="size-5" />
+      </Dialog.Close>
+    </>
+  );
+  const arrows = (
+    <>
+      {index > 0 && (
+        <button type="button" aria-label="Previous" onClick={() => step(-1)} className={`${ICON_BUTTON} absolute top-1/2 left-3 -translate-y-1/2 max-sm:hidden`}>
+          <ChevronLeft className="size-6" />
+        </button>
+      )}
+      {index >= 0 && index < files.length - 1 && (
+        <button type="button" aria-label="Next" onClick={() => step(1)} className={`${ICON_BUTTON} absolute top-1/2 right-3 -translate-y-1/2 max-sm:hidden`}>
+          <ChevronRight className="size-6" />
+        </button>
+      )}
+    </>
+  );
 
   return (
     <Dialog.Root open={current !== null} onOpenChange={(isOpen) => !isOpen && onChange(null)}>
@@ -103,29 +159,19 @@ export function MediaViewer(props: MediaViewerProps) {
           aria-describedby={undefined}
           className="cg-fade fixed inset-0 z-50 flex flex-col text-white outline-none"
         >
-          <header className="flex items-center gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 sm:px-4">
-            <div className="min-w-0 flex-1">
-              <Dialog.Title className="truncate text-sm font-semibold">{current?.name}</Dialog.Title>
-              <p className="text-xs text-white/60">
-                {current && formatSize(current.size)}
-                {files.length > 1 && index >= 0 && ` · ${index + 1} of ${files.length}`}
-              </p>
-            </div>
-            {current && onDownload && (
-              <button type="button" aria-label={`Download ${current.name}`} onClick={() => onDownload(current.id)} className={ICON_BUTTON}>
-                <Download className="size-5" />
-              </button>
-            )}
-            <Dialog.Close aria-label="Close" className={ICON_BUTTON}>
-              <X className="size-5" />
-            </Dialog.Close>
-          </header>
+          {!fullVideo && (
+            <header className="flex items-center gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 sm:px-4">
+              {titleBar}
+            </header>
+          )}
 
           <div
-            className="relative flex min-h-0 flex-1 touch-pan-y items-center justify-center px-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-16"
+            className={`relative flex min-h-0 flex-1 touch-pan-y items-center justify-center ${
+              fullVideo ? "" : "px-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-16"
+            }`}
             onPointerDown={(event) => {
               // Players keep their own gestures, such as scrubbing.
-              const inPlayer = (event.target as HTMLElement).closest("video, audio");
+              const inPlayer = (event.target as HTMLElement).closest("video, audio, [data-player]");
               swipe.current = event.pointerType === "touch" && !inPlayer ? { x: event.clientX, y: event.clientY } : null;
             }}
             onPointerUp={(event) => {
@@ -149,15 +195,22 @@ export function MediaViewer(props: MediaViewerProps) {
               />
             )}
             {current && load.status === "ready" && kind === "videos" && (
-              <video
+              <VideoPlayer
                 key={load.url}
                 src={load.url}
                 poster={poster ?? undefined}
-                controls
-                autoPlay
-                playsInline
+                subtitles={videoSubtitles}
+                remux={videoRemux}
+                embedded={current && embedded ? embedded(current) : null}
                 onError={unplayable}
-                className="max-h-full max-w-full rounded-lg bg-black"
+                overlay={(shown) => (
+                  <div className={`transition-opacity duration-200 ${shown ? "opacity-100 [&_button]:pointer-events-auto" : "opacity-0"}`}>
+                    <header className="absolute inset-x-0 top-0 flex items-center gap-2 bg-gradient-to-b from-black/75 to-transparent px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-8 sm:px-4">
+                      {titleBar}
+                    </header>
+                    {arrows}
+                  </div>
+                )}
               />
             )}
             {current && load.status === "ready" && kind === "audio" && (
@@ -195,16 +248,7 @@ export function MediaViewer(props: MediaViewerProps) {
               </div>
             )}
 
-            {index > 0 && (
-              <button type="button" aria-label="Previous" onClick={() => step(-1)} className={`${ICON_BUTTON} absolute left-3 max-sm:hidden`}>
-                <ChevronLeft className="size-6" />
-              </button>
-            )}
-            {index >= 0 && index < files.length - 1 && (
-              <button type="button" aria-label="Next" onClick={() => step(1)} className={`${ICON_BUTTON} absolute right-3 max-sm:hidden`}>
-                <ChevronRight className="size-6" />
-              </button>
-            )}
+            {!fullVideo && arrows}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

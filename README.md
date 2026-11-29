@@ -226,6 +226,39 @@ account sees the same drive.
   the worker isn't running (after a hard reload, in some private windows),
   files up to 200 MB are read into memory instead. Formats the browser can't
   play, such as most MKV or HEIC, offer a download.
+- **Video player** (`src/features/drive/VideoPlayer.tsx`): its own controls,
+  along the bottom and kept in full screen.
+  - Subtitles: a file beside the video with the same name ("Movie.srt",
+    "Movie.en.srt") comes on by itself, in the viewer's language when there
+    are several. Other subtitle files in the same folder are listed too (the
+    only one comes on by itself). Text subtitles inside MKV and WebM files
+    (SRT, ASS/SSA, WebVTT, zlib-compressed or not) are read from the bytes the
+    player streams anyway (`src/core/drive/mkvSubtitles.ts`,
+    `src/adapters/browser/embeddedSubtitles.ts`), so they cost no extra
+    download and appear as the film loads; a forced track comes on by itself.
+    Picture subtitles (PGS, VobSub) can't be shown. Tracks inside MP4 files
+    are listed where the browser exposes them (Safari). A file from the
+    device can be picked or dropped on the video.
+    SRT, WebVTT and ASS/SSA are read (`src/core/drive/subtitles.ts`), as UTF-8,
+    UTF-16 or Western European. Size, colour, background and timing
+    (±0.25 s steps) can be changed.
+  - Audio tracks: Safari switches them itself. Elsewhere the file's tracks are
+    read in the background (`src/adapters/browser/remuxPlayback.ts`, with
+    Mediabunny, loaded only when a video opens); picking another track
+    replays the video from the same spot through Media Source Extensions:
+    the picture and that track are copied, not re-encoded, into fragmented
+    MP4 about a minute ahead of playback. The browser must support each
+    codec: AAC, MP3, Opus and FLAC play nearly everywhere; Dolby Digital
+    (AC-3/E-AC-3) only in Safari and Edge on some systems; DTS and TrueHD
+    nowhere. Those are listed but can't be picked. The same path plays files
+    the browser can't open itself, such as MKV in Firefox or Safari.
+  - The video fills the viewer; the title bar and arrows show with the
+    controls.
+  - Speed from 0.25× to 4×: presets or a slider.
+  - Speed, volume and subtitle style are remembered in this browser.
+  - Keys: Space/K play, ←/→ 5 s, J/L 10 s, ↑/↓ volume, M mute, F full
+    screen, C subtitles, `<`/`>` speed. In a video, the arrows seek; the
+    on-screen arrows still change file.
 - Demo mode keeps uploads in memory until the page reloads.
 
 ## Layout
