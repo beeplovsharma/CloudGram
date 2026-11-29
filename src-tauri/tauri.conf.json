@@ -19,6 +19,7 @@
         "minWidth": 360,
         "minHeight": 560,
         "resizable": true,
+        "dragDropEnabled": false,
         "fullscreen": false,
         "backgroundColor": "#010205"
       }

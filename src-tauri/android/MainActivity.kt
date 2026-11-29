@@ -1,20 +1,32 @@
 // CloudGram's Android activity. It replaces the one `tauri android init`
-// generates: scripts/android-share.mjs copies it in, under the app's package,
+// generates: scripts/android-patch.mjs copies it in, under the app's package,
 // and adds the Share intent filters to the manifest.
 //
 // Beyond the generated one, it notes files shared to CloudGram (Share →
 // CloudGram, from a file manager, gallery or any app) in the cache's `shared/`
 // folder, one JSON file per share, for the app to upload (src-tauri/src/shared.rs).
 // Text shared on its own, such as a link, is kept as a .txt file.
+//
+// It also keeps transfers at full speed in the background: the web app reports
+// them through `CloudGramAndroid.transfers` (src/adapters/browser/androidTransfers.ts),
+// and while any run, TransferService keeps the app going and the page isn't paused.
 package __PACKAGE__
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.Lifecycle
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -34,6 +46,65 @@ class MainActivity : TauriActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     keepShared(intent)
+  }
+
+  /** The web app's view: kept running in the background while files transfer. */
+  private var webView: WebView? = null
+  /** Files are uploading or downloading, as the web app last said. Only touched on the main thread. */
+  private var transferring = false
+  private var askedToNotify = false
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    this.webView = webView
+    // Its renderer keeps the app's priority when hidden, rather than dropping to a background one's.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+    }
+    // Before the page loads (the base activity loads it after this), so the page finds it from the start.
+    webView.addJavascriptInterface(TransfersBridge(), "CloudGramAndroid")
+  }
+
+  override fun onPause() {
+    super.onPause()
+    // Put away mid-transfer: undo the pause the base activity gives the page, so transfers keep going.
+    if (transferring) webView?.onResume()
+  }
+
+  override fun onDestroy() {
+    // The page goes with the activity, and its transfers with it.
+    TransferService.hide(this)
+    super.onDestroy()
+  }
+
+  private fun setTransfers(count: Int, text: String) {
+    val was = transferring
+    transferring = count > 0
+    if (transferring) {
+      if (!was) askToNotify()
+      TransferService.show(this, text)
+    } else {
+      TransferService.hide(this)
+      // Done while in the background: let the page rest as the base activity would have.
+      if (was && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) webView?.onPause()
+    }
+  }
+
+  /** Android 13+ shows the transfer notification only if allowed: asked once, when transfers first start. */
+  private fun askToNotify() {
+    if (askedToNotify || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    askedToNotify = true
+    if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+      ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_REQUEST)
+    }
+  }
+
+  /** What the page calls; on the webview's own thread, so handed to the main one. */
+  private inner class TransfersBridge {
+    @JavascriptInterface
+    fun transfers(count: Int, text: String) {
+      runOnUiThread { setTransfers(count, text) }
+    }
   }
 
   private fun keepShared(intent: Intent?) {
@@ -126,5 +197,9 @@ class MainActivity : TauriActivity() {
       put("size", file.length())
       put("type", "text/plain")
     }
+  }
+
+  private companion object {
+    const val NOTIFY_REQUEST = 7301
   }
 }

@@ -1403,6 +1403,20 @@ export function DriveScreen(props: DriveScreenProps) {
     setDropOver(null);
   };
 
+  /**
+   * Whether a drag really left the element, not just moved onto one inside it.
+   * WebKit (Safari, the macOS app) often gives no relatedTarget then, so the
+   * pointer says: still over the element means still inside it. Without this
+   * the drop highlight flickers off and on as the drag crosses its children.
+   */
+  const dragLeft = (event: DragEvent) => {
+    const into = event.relatedTarget as Node | null;
+    if (into) return !event.currentTarget.contains(into);
+    const box = event.currentTarget.getBoundingClientRect();
+    const { clientX: x, clientY: y } = event;
+    return x <= box.left || x >= box.right || y <= box.top || y >= box.bottom;
+  };
+
   /** Lets a folder take drops: items from the drive move there, files from the computer upload there. */
   const dropOnto = (target: string) => ({
     "data-drop": dropOver === target ? "" : undefined,
@@ -1416,9 +1430,7 @@ export function DriveScreen(props: DriveScreenProps) {
       setDropOver(target);
     },
     onDragLeave: (event: DragEvent) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-        setDropOver((current) => (current === target ? null : current));
-      }
+      if (dragLeft(event)) setDropOver((current) => (current === target ? null : current));
     },
     onDrop: (event: DragEvent) => {
       event.preventDefault();
@@ -1464,7 +1476,7 @@ export function DriveScreen(props: DriveScreenProps) {
           setDragging(true);
         },
         onDragLeave: (event: DragEvent) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+          if (dragLeft(event)) setDragging(false);
         },
         onDrop: (event: DragEvent) => {
           if (!carriesFiles(event)) return;
