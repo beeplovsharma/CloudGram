@@ -4,8 +4,9 @@
 
 # CloudGram
 
-**Unlimited cloud storage in your own Telegram account.**<br>
-A fast, private file drive that keeps everything in a Telegram channel only you can see. No servers, no sign-up, no storage plan.
+**Your Telegram. Your Cloud. Your Files.**
+Turn your Telegram account into your personal unlimited cloud drive. Store, access, and manage your files securely in a private channel that's yours alone.
+No servers. No subscriptions. No storage plans. Just unlimited cloud storage, with your files always within reach.
 
 [![Web](https://img.shields.io/badge/Web-any%20modern%20browser-0EA5E9?style=for-the-badge&logo=googlechrome&logoColor=white)](#web)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-111111?style=for-the-badge&logo=apple&logoColor=white)](#macos)
