@@ -106,8 +106,11 @@ Download the latest build from the **[releases page](https://github.com/beeplovs
 | **Windows** 10 and 11 | `CloudGram_<version>_x64-setup.exe` or `.msi` | Not signed yet: see [below](#windows) |
 | **Linux** (x86_64) | `.AppImage`, `.deb` or `.rpm` | |
 | **Android** 7+ | `CloudGram_<version>_android.apk` | Preview: see [below](#android) |
-| **Web** | Run it or host it yourself | Any modern browser: see [below](#web) |
+| **Web** | Run it locally or host the `dist/` folder | Chrome, Edge, Safari and Firefox: see [below](#web) |
 | **iOS** | Planned | Needs an Apple developer account to install on a phone |
+
+The current desktop release does not include signed updater artifacts. Download
+new versions from the releases page to update.
 
 ### macOS
 
