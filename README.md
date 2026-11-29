@@ -157,11 +157,13 @@ host over HTTPS. There is no backend to deploy.
 ### Building the apps yourself
 
 `npm run app:build` builds the installer for the system you're on, into
-`src-tauri/target/release/bundle/`. Because the apps update themselves, the
-build signs its update files: set `TAURI_SIGNING_PRIVATE_KEY` (the key's
-contents) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` first, or use your own key
-from `npx tauri signer generate` and put its public key in
-`src-tauri/tauri.conf.json`. It needs [Rust](https://rustup.rs) and
+`src-tauri/target/release/bundle/`. To produce signed updater files, set
+`TAURI_SIGNING_PRIVATE_KEY` (the key's contents) and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, or use your own key from
+`npx tauri signer generate` and put its public key in
+`src-tauri/tauri.conf.json`. The release workflow needs these as repository
+Actions secrets; without the private key it still builds installers but skips
+updater artifacts. It needs [Rust](https://rustup.rs) and
 [Tauri's prerequisites](https://tauri.app/start/prerequisites/) for that
 system. Every platform at once is built by
 [`.github/workflows/release.yml`](.github/workflows/release.yml): push a tag
