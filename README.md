@@ -134,6 +134,11 @@ installing apps from your browser or file manager. The Android app is a
 preview: it's the same app as the desktop one, but it hasn't been tuned for
 phones beyond what the web app already does.
 
+To upload from another app, share to CloudGram: in your file manager or gallery,
+select one or more files, tap **Share** and choose **CloudGram**. They start
+uploading to My Drive as soon as the app opens. Text and links shared on their
+own are saved as a `.txt` file.
+
 ### Web
 
 ```bash
@@ -308,6 +313,10 @@ npm run build      # production web build         → dist/
 npm run app:dev    # desktop app with live reload (needs Rust)
 npm run app:build  # desktop installer for this OS
 ```
+
+The Android project is generated, not kept in the repo. After
+`npx tauri android init`, run `node scripts/android-share.mjs` to add
+Share → CloudGram (CI does this too).
 
 ```
 src/core/       pure logic and interfaces: no React, no Telegram
