@@ -18,8 +18,44 @@ type Box = { x: number; y: number; width: number; height: number };
 
 const INSTANT: Transition = { duration: 0 };
 
-export function useGlide(itemSelector: string, className: string) {
+/**
+ * A finger's tap that opens a menu ends after the menu is up. On phones a
+ * menu opens as a sheet that may cover the very button tapped, so the lifted
+ * finger (and the click that follows) would land on an option and choose it.
+ * Touches that end this soon after a menu appears are dropped.
+ */
+const FRESH_MENU_MS = 450;
+
+export function useGlide(itemSelector: string, className: string, options: { menu?: boolean } = {}) {
+  const { menu = true } = options;
   const [root, setRoot] = useState<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!root || !menu) return;
+    const openedAt = performance.now();
+    let dropClick = false;
+    const fresh = () => performance.now() - openedAt < FRESH_MENU_MS;
+    const onPointerUp = (event: PointerEvent) => {
+      if (event.pointerType === "mouse" || !fresh()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dropClick = true;
+    };
+    const onClick = (event: MouseEvent) => {
+      // The click that follows the opening tap, which lands on whatever option is now under the finger.
+      const touch = (event as PointerEvent).pointerType !== "mouse";
+      if (!dropClick && !(touch && fresh())) return;
+      dropClick = false;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    root.addEventListener("pointerup", onPointerUp, true);
+    root.addEventListener("click", onClick, true);
+    return () => {
+      root.removeEventListener("pointerup", onPointerUp, true);
+      root.removeEventListener("click", onClick, true);
+    };
+  }, [root, menu]);
   const [state, setState] = useState<{ box: Box; visible: boolean; jump: boolean } | null>(null);
 
   useEffect(() => {

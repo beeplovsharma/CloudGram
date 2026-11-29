@@ -52,7 +52,7 @@ export function Sidebar(props: SidebarProps) {
   const pinnedOpen = section === "my-files" && pinned.some((p) => p.path === folder);
   const used = formatSize(storage.usedBytes);
   const list = useRef<HTMLDivElement>(null);
-  const hover = useGlide("nav button", "rounded-full bg-(--cg-hover)");
+  const hover = useGlide("nav button", "rounded-full bg-(--cg-hover)", { menu: false });
 
   return (
     <m.aside
