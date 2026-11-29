@@ -7,13 +7,16 @@
 #   without making a release.
 #
 # The desktop apps update themselves from the latest release's latest.json,
-# whose files are signed with TAURI_SIGNING_PRIVATE_KEY (+ _PASSWORD). To ship
-# an update: bump "version" in package.json, tag it (v0.2.0), publish the draft.
+# whose files are signed with TAURI_SIGNING_PRIVATE_KEY (+ _PASSWORD). Without
+# that key, the workflow still builds installers but skips updater artifacts.
+# To ship an update: bump "version" in package.json, tag it (v0.2.0), publish
+# the draft.
 #
 # Signing, once you have it, comes from repository secrets:
 #   Android: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS
 #            (without them the APK is signed with a throwaway key: it installs,
 #            but a later build signed with the real key can't update it)
+#   Updater: TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 #   macOS:   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
 #            APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID (see the commented lines below)
 name: Release
@@ -85,6 +88,19 @@ jobs:
         if: runner.os == 'Linux'
         run: npm test
 
+      - name: Select updater signing mode
+        id: updater
+        shell: bash
+        env:
+          UPDATER_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$UPDATER_PRIVATE_KEY" ]; then
+            echo "config=" >> "$GITHUB_OUTPUT"
+          else
+            echo "config=--config src-tauri/tauri.no-updater.json" >> "$GITHUB_OUTPUT"
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not configured; building installers without updater artifacts."
+          fi
+
       - name: Build
         id: tauri
         uses: tauri-apps/tauri-action@v0
@@ -103,11 +119,13 @@ jobs:
         with:
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: CloudGram ${{ env.RELEASE_TAG }}
-          releaseBody: See the README for installing. The installed apps update themselves from here.
+          releaseBody: Download the installer for your platform. Signed updater assets are included when TAURI_SIGNING_PRIVATE_KEY is configured.
           releaseDraft: true
           # Not a pre-release: the apps update from the latest release, which pre-releases never are.
           prerelease: false
-          args: ${{ matrix.args }}
+          args: >-
+            ${{ matrix.args }}
+            ${{ steps.updater.outputs.config }}
 
       - name: Collect the installers
         shell: bash
