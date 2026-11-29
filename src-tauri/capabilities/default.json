@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The app's window: save dialogs, and writing downloads where the user chose to save them.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-save",
+    "dialog:allow-open",
+    "fs:allow-open",
+    "fs:allow-write",
+    "fs:allow-remove"
+  ]
+}

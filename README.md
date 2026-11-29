@@ -18,6 +18,43 @@ A personal cloud drive that stores files in your own Telegram channel. Web app f
 `0123456789abcdef0123456789abcdef`, code `12345`. A number ending in `00` also
 asks for the password `demo`.
 
+## Desktop and mobile apps (Tauri)
+
+The same app ships as a native app with [Tauri 2](https://tauri.app)
+(`src-tauri/`): the web build in the system's webview, plus a native save
+dialog and disk writes for downloads.
+
+    npm run app:dev      # a desktop window on the dev server
+    npm run app:build    # this OS's installer, in src-tauri/target/release/bundle
+
+Each desktop installer is built on its own OS (macOS: `.app` and `.dmg`;
+Windows: `.msi`/`.exe`; Linux: `.deb`/`.AppImage`/`.rpm`), or for all three in
+CI with `tauri-action`. Needs Rust; on Linux, the WebKitGTK packages listed in
+Tauri's prerequisites.
+
+Android (`npx tauri android init`, then `npx tauri android dev` / `build`)
+needs Android Studio with its SDK and NDK, a JDK, and Rust's Android targets
+(through `rustup`). iOS (`npx tauri ios init`) needs a Mac with full Xcode
+and, to publish, an Apple Developer account.
+
+What differs from the browser:
+
+- **Downloads** (`src/adapters/browser/tauriFileSaver.ts`) go through the
+  system's save dialog and are written to disk as they arrive: any size, flat
+  memory. Folders of downloads go into a folder chosen once.
+- **Videos** play through the app (`remuxPlayback.ts`, Media Source
+  Extensions) from the start, since the webview has no service worker to
+  stream through. Images and songs are read into memory.
+- **Icons** (`src-tauri/icons/`): desktop ones come from
+  `src-tauri/icon-source/icon-desktop.svg`, a rounded square on Apple's macOS
+  grid; phone ones from `public/icon-full.svg`, full-bleed, since iOS and
+  Android round the corners themselves. To redo them, render each SVG to a
+  1024 px PNG (in `icon-source/`), run `npx tauri icon` on the desktop one,
+  then again on the phone one with `-o` elsewhere and copy its `android/` and
+  `ios/` folders over.
+- The window and its permissions (`src-tauri/capabilities/default.json`):
+  save and open dialogs, and writing only where the user chose to save.
+
 ## Sign-in
 
     API ID ─► phone ─► code ─► password (if set) ─► allow storage channel ─► My Drive
@@ -273,6 +310,7 @@ account sees the same drive.
     src/core/       pure logic and interfaces: no React, no Telegram
     src/features/   screens
     src/adapters/   implementations of what the core needs
+    src-tauri/      the native shell for desktop and mobile (Tauri)
 
 `src/core/__tests__/boundaries.test.ts` fails if core code imports anything
 outside `src/core`. To swap Telegram libraries or add a platform, write a new

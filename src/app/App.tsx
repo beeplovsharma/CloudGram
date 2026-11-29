@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { createBrowserFileSaver } from "@/adapters/browser/fileSaver";
+import { createTauriFileSaver, isTauri } from "@/adapters/browser/tauriFileSaver";
+import { PLAY_IN_APP } from "@/features/drive/VideoPlayer";
 import { createMediaStreamer } from "@/adapters/browser/mediaStream";
 import { openRemuxer } from "@/adapters/browser/remuxPlayback";
 import { createEmbeddedSubtitles, isMatroska, type EmbeddedSubtitles } from "@/adapters/browser/embeddedSubtitles";
@@ -30,7 +32,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
   const drive = useMemo(() => new DriveController(authController.openStorage(), {
         seed: sample.items,
         seedFolders: sample.folderPaths,
-        saver: createBrowserFileSaver(),
+        saver: isTauri() ? createTauriFileSaver() : createBrowserFileSaver(),
       }), [sample]);
   const state = useSyncExternalStore(drive.subscribe, drive.getState);
   // Images, videos and audio stream from Telegram as they play.
@@ -53,7 +55,12 @@ function Drive({ preferences }: { preferences: Preferences }) {
             createEmbeddedSubtitles(item.size, (start, end) => collectBytes(drive.readRange(item, start, end), end - start))
           );
         }
-        const url = await streamer.open({ name: item.name, size: item.size, type: mediaType(item), read: reader(item) });
+        // Without the streaming worker (the desktop app), videos play through the app itself (VideoPlayer, remux)
+        // rather than being read whole into memory first.
+        const url =
+          fileKind(item) === "videos" && !(await streamer.streams())
+            ? `${PLAY_IN_APP}${crypto.randomUUID()}`
+            : await streamer.open({ name: item.name, size: item.size, type: mediaType(item), read: reader(item) });
         if (url && watch) embeddedByUrl.set(url, item.id);
         else if (watch) {
           embedded.get(item.id)?.close();

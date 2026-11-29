@@ -15,7 +15,8 @@ const CONTENT_SECURITY_POLICY = [
   // Video previews are drawn from the picked file, through a blob URL.
   "media-src 'self' blob:",
   "font-src 'self'",
-  "connect-src 'self' wss://*.web.telegram.org",
+  // ipc: is how the desktop app (Tauri) talks to its native side; unused on the web.
+  "connect-src 'self' wss://*.web.telegram.org ipc: http://ipc.localhost",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",

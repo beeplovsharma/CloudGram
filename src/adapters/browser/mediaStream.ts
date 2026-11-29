@@ -31,6 +31,8 @@ export interface MediaStreamer {
   open(source: StreamSource): Promise<string | null>;
   /** Stops serving a URL from open(). */
   close(url: string): void;
+  /** Whether files stream through the service worker here; the desktop app's webview has none. */
+  streams(): Promise<boolean>;
 }
 
 export function createMediaStreamer(): MediaStreamer {
@@ -113,6 +115,7 @@ export function createMediaStreamer(): MediaStreamer {
       blobs.add(url);
       return url;
     },
+    streams: () => ready(),
     close(url) {
       if (blobs.delete(url)) URL.revokeObjectURL(url);
       const token = url.split("__stream/")[1]?.split("/")[0];

@@ -52,7 +52,11 @@ export interface SubtitleSource {
   read: () => Promise<Uint8Array>;
 }
 
+/** A URL from open() meaning: no stream for it here, play it through the app (remux) from the start. */
+export const PLAY_IN_APP = "cloudgram-play-in-app:";
+
 export interface VideoPlayerProps {
+  /** The stream, or a PLAY_IN_APP URL to read and play the file through the app. */
   src: string;
   poster?: string;
   subtitles: readonly SubtitleSource[];
@@ -466,6 +470,12 @@ export function VideoPlayer({ src, poster, subtitles, onError, remux, embedded, 
     }
   }, [choice, tracks]);
 
+  // No stream for it: straight to playing it through the app.
+  const inApp = src.startsWith(PLAY_IN_APP);
+  useEffect(() => {
+    if (inApp) failedRef.current();
+  }, [inApp]);
+
   // Playing through the app: from where the browser had got to.
   useEffect(() => {
     const video = videoRef.current;
@@ -643,6 +653,8 @@ export function VideoPlayer({ src, poster, subtitles, onError, remux, embedded, 
       setRemuxAudio(pick?.index ?? -1);
     });
   };
+  const failedRef = useRef(failed);
+  failedRef.current = failed;
   const chooseAudio = (index: number) => {
     const list = videoRef.current && audioTracksOf(videoRef.current);
     if (!list) return;
@@ -767,7 +779,7 @@ export function VideoPlayer({ src, poster, subtitles, onError, remux, embedded, 
     >
       <video
         ref={videoRef}
-        src={src}
+        src={inApp ? undefined : src}
         poster={poster}
         autoPlay
         playsInline
