@@ -38,6 +38,24 @@ export function childFolders(
   return [...counts].map(([path, fileCount]) => ({ path, name: folderName(path), fileCount }));
 }
 
+/** Where a file shared with the user sits in what was sent: "/Trip/Day 1", or the top. */
+const sharedPath = (item: DriveItem) => (item.sharedFolder ? `/${item.sharedFolder}` : ROOT);
+
+/**
+ * Direct subfolders of `parent` in what was shared with the user, from the
+ * folders files were sent in. Folders of the same name from different people
+ * show as one.
+ */
+export function sharedFolders(items: readonly DriveItem[], parent: string): FolderSummary[] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (!item.shared) continue;
+    const child = childContaining(parent, sharedPath(item));
+    if (child) counts.set(child, (counts.get(child) ?? 0) + 1);
+  }
+  return [...counts].map(([path, fileCount]) => ({ path, name: folderName(path), fileCount }));
+}
+
 const newestFirst = (a: DriveItem, b: DriveItem) => b.modifiedAt - a.modifiedAt;
 const newestTrashedFirst = (a: DriveItem, b: DriveItem) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0);
 
@@ -80,7 +98,7 @@ export function listFiles(
     case "trash":
       return candidates.filter((item) => item.trashedDir === trashedDir).sort(newestTrashedFirst);
     case "shared":
-      return candidates.sort(newestFirst);
+      return candidates.filter((item) => sharedPath(item) === folder).sort(newestFirst);
   }
 }
 

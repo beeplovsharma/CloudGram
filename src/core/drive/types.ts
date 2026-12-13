@@ -65,7 +65,7 @@ export type Section = "my-files" | "shared" | "recent" | "starred" | "vault" | "
 
 export interface ListingRequest {
   section: Section;
-  /** Folder being browsed. Only used by "my-files". */
+  /** Folder being browsed: in "my-files", or within what was sent in "shared". */
   folder: string;
   query: string;
   /**
