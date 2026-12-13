@@ -34,17 +34,18 @@
     radial-gradient(65% 65% at 88% 92%, var(--cg-glow-b), transparent),
     linear-gradient(135deg, var(--cg-base-a), var(--cg-base-b));
   isolation: isolate;
-  /* Wallpaper: base, two soft glows, line doodles lit by a gradient, a vignette. */
-  --cg-base-a: #f4f7fd;
-  --cg-base-b: #f3f2fb;
-  --cg-glow-a: #dfe9ff;
-  --cg-glow-b: #ece3ff;
-  --cg-ink: linear-gradient(135deg, #3a6df0, #5a5ee8 50%, #8a55e6);
-  --cg-ink-opacity: 0.16;
+  /* Wallpaper: base, two soft glows, line doodles in one tint, a vignette. */
+  /* Neutral, so the glass and the accent carry the colour. */
+  --cg-base-a: #f5f5f7;
+  --cg-base-b: #f2f2f4;
+  --cg-glow-a: #ffffff;
+  --cg-glow-b: #ececef;
+  --cg-ink: #8e8e93;
+  --cg-ink-opacity: 0.1;
   --cg-vignette: 0.05;
 }
 
-/* The doodles: the gradient shows only through the tile's lines. */
+/* The doodles: the tint shows only through the tile's lines. */
 .cg::before,
 .cg::after {
   content: "";
@@ -96,10 +97,10 @@
     linear-gradient(135deg, var(--cg-base-a), var(--cg-base-b));
   --cg-base-a: #010208;
   --cg-base-b: #010105;
-  --cg-glow-a: #0a1532;
-  --cg-glow-b: #150c32;
-  --cg-ink: linear-gradient(135deg, #5b8cff, #7c6cff 50%, #b06bff);
-  --cg-ink-opacity: 0.08;
+  --cg-glow-a: #111113;
+  --cg-glow-b: #0c0c0e;
+  --cg-ink: #8e8e93;
+  --cg-ink-opacity: 0.06;
   --cg-vignette: 0.72;
 }
 

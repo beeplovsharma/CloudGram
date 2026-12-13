@@ -62,7 +62,7 @@ function spreadCircle(origin: { x: number; y: number }, color: string, swap: () 
 }
 
 /** The colour behind the app in each theme, for the browser's own bars. */
-const THEME_COLORS = { dark: "#010205", light: "#f4f7fd" } as const;
+const THEME_COLORS = { dark: "#010205", light: "#f5f5f7" } as const;
 
 export function usePreferences() {
   const [theme, setTheme] = useRemembered<Theme>("cloudgram.theme", ["dark", "light"], "dark");
