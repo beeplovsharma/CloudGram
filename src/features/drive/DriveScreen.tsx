@@ -43,7 +43,7 @@ import type {
   TrashedFolder,
   ViewMode,
 } from "@/core/drive/types";
-import { canOpen, childFolders, folderName, listFiles, ROOT } from "@/core/drive/view";
+import { canOpen, childFolders, folderName, listFiles, ROOT, sharedFolders } from "@/core/drive/view";
 import { FileGrid, FileTable, type PickKeys } from "./FileList";
 import {
   ConfirmDialog,
@@ -308,6 +308,8 @@ export function DriveScreen(props: DriveScreenProps) {
   const trashedOpen = inTrash ? (trashedFolders.find((dir) => dir.id === openTrashed) ?? null) : null;
   const sent = useMemo(() => props.sent ?? [], [props.sent]);
   const byMe = section === "shared" && sharedView === "by-me";
+  /** Shared with me keeps the folders files were sent in, browsed with `folder`. */
+  const browsingShared = section === "shared" && !byMe && !searching;
   /** People and chats the user sent files to, with how many are still there, most recent first. */
   const people = useMemo(() => {
     const byChat = new Map<string, { chat: string; title: string; count: number }>();
@@ -333,6 +335,10 @@ export function DriveScreen(props: DriveScreenProps) {
   const folders = useMemo(
     () => (browsing ? childFolders(items, folderPaths, folder) : []),
     [browsing, items, folderPaths, folder]
+  );
+  const sharedCards = useMemo(
+    () => (browsingShared ? sharedFolders(items, folder) : []),
+    [browsingShared, items, folder]
   );
 
   const open = (nextSection: Section, nextFolder: string = ROOT) => {
@@ -1384,16 +1390,26 @@ export function DriveScreen(props: DriveScreenProps) {
               </div>
             )}
             <h1 className={`min-w-0 truncate text-[22px] font-bold tracking-tight ${selectedFiles.length > 0 ? "sm:hidden" : ""}`}>
-              {browsing && folder !== ROOT ? (
+              {(browsing || browsingShared) && folder !== ROOT ? (
                 <>
-                  <button type="button" onClick={() => open("my-files")} {...dropOnto(ROOT)} className={CRUMB}>
-                    My Drive
-                  </button>
+                  {browsing ? (
+                    <button type="button" onClick={() => open("my-files")} {...dropOnto(ROOT)} className={CRUMB}>
+                      My Drive
+                    </button>
+                  ) : (
+                    <button type="button" onClick={() => setFolder(ROOT)} className={CRUMB}>
+                      Shared with me
+                    </button>
+                  )}
                   {trail.map((path) => (
                     <Fragment key={path}>
                       <span className="px-2 text-(--cg-faint)">/</span>
                       {path === folder ? (
                         folderName(path)
+                      ) : browsingShared ? (
+                        <button type="button" onClick={() => setFolder(path)} className={CRUMB}>
+                          {folderName(path)}
+                        </button>
                       ) : (
                         <button type="button" onClick={() => openFolder(path)} {...dropOnto(path)} className={CRUMB}>
                           {folderName(path)}
@@ -1520,7 +1536,7 @@ export function DriveScreen(props: DriveScreenProps) {
 
           {/* Each folder or section opened fades in; keyed so only a change of place animates. */}
           <m.div
-            key={`${section}:${browsing ? folder : ""}:${searching}`}
+            key={`${section}:${browsing || browsingShared ? folder : ""}:${searching}`}
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={GLIDE}
@@ -1548,7 +1564,7 @@ export function DriveScreen(props: DriveScreenProps) {
             </section>
           )}
 
-          {section === "shared" && sharing && !personOpen && (
+          {section === "shared" && sharing && !personOpen && folder === ROOT && (
             <div role="tablist" aria-label="Shared" className="cg-panel mt-6 inline-flex rounded-full p-[3px]">
               {(
                 [
@@ -1564,6 +1580,7 @@ export function DriveScreen(props: DriveScreenProps) {
                   onClick={() => {
                     setSharedView(id);
                     setOpenPerson(null);
+                    setFolder(ROOT);
                     clearSelection();
                   }}
                   className={`h-9 rounded-full px-4 text-sm font-semibold transition-colors ${sharedView === id ? "bg-(--cg-field) text-(--cg-text)" : "text-(--cg-muted) hover:text-(--cg-text)"}`}
@@ -1572,6 +1589,31 @@ export function DriveScreen(props: DriveScreenProps) {
                 </button>
               ))}
             </div>
+          )}
+
+          {sharedCards.length > 0 && (
+            <section aria-label="Shared folders" className="mt-6">
+              <h2 className={LABEL}>Folders</h2>
+              <FolderCards
+                folders={sharedCards}
+                onOpen={setFolder}
+                wrap={(summary, node) => {
+                  // "Add to My Drive" and "Send to…" act on every file in it, keeping its folders.
+                  const actions = sharingEntries(items.filter((item) => item.shared && isWithin(`/${item.sharedFolder ?? ""}`, summary.path)));
+                  return (
+                    <RightClickMenu
+                      key={summary.path}
+                      items={[
+                        { label: "Open", icon: <FolderOpen className="size-4" />, onSelect: () => setFolder(summary.path) },
+                        ...(actions.length ? [null, ...actions] : []),
+                      ]}
+                    >
+                      {node}
+                    </RightClickMenu>
+                  );
+                }}
+              />
+            </section>
           )}
 
           {personCards.length > 0 && (
@@ -1614,9 +1656,9 @@ export function DriveScreen(props: DriveScreenProps) {
             </section>
           )}
 
-          {!((trashCards.length > 0 || personCards.length > 0) && files.length === 0) && (
+          {!((trashCards.length > 0 || personCards.length > 0 || sharedCards.length > 0) && files.length === 0) && (
           <section aria-label="Files" className={browsing ? "" : "mt-6"}>
-            {trashCards.length > 0 && <h2 className={LABEL}>Files</h2>}
+            {(trashCards.length > 0 || sharedCards.length > 0) && <h2 className={LABEL}>Files</h2>}
             {browsing && <h2 className={LABEL}>{folder === ROOT ? "Recent files" : "Files"}</h2>}
             {loadState && items.length === 0 ? (
               <div className="cg-panel rounded-[32px] px-6 py-12 text-center text-sm text-(--cg-muted)" role={loadState.status === "error" ? "alert" : "status"}>

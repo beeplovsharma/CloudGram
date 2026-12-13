@@ -10,6 +10,7 @@ import {
   formatSize,
   listFiles,
   RECENT_LIMIT,
+  sharedFolders,
   totalBytes, formatSpeed, formatTimeLeft } from "../view";
 
 const item = (id: string, over: Partial<DriveItem> = {}): DriveItem => ({
@@ -85,6 +86,27 @@ describe("listFiles", () => {
   it("limits the recent section", () => {
     const many = Array.from({ length: RECENT_LIMIT + 5 }, (_, i) => item(`f${i}`));
     expect(listFiles(many, { section: "recent", folder: "/", query: "" })).toHaveLength(RECENT_LIMIT);
+  });
+});
+
+describe("shared folders", () => {
+  const items = [
+    item("loose", { shared: true }),
+    item("trip", { shared: true, sharedFolder: "Trip" }),
+    item("day", { shared: true, sharedFolder: "Trip/Day 1" }),
+    item("mine", { folderPath: "/Trip" }),
+  ];
+
+  it("shows a sent folder as a folder, with its files inside it", () => {
+    expect(sharedFolders(items, "/")).toEqual([{ path: "/Trip", name: "Trip", fileCount: 2 }]);
+    expect(sharedFolders(items, "/Trip")).toEqual([{ path: "/Trip/Day 1", name: "Day 1", fileCount: 1 }]);
+    expect(ids(listFiles(items, { section: "shared", folder: "/", query: "" }))).toEqual(["loose"]);
+    expect(ids(listFiles(items, { section: "shared", folder: "/Trip", query: "" }))).toEqual(["trip"]);
+    expect(ids(listFiles(items, { section: "shared", folder: "/Trip/Day 1", query: "" }))).toEqual(["day"]);
+  });
+
+  it("searches every shared file, in any folder", () => {
+    expect(ids(listFiles(items, { section: "shared", folder: "/", query: "day" }))).toEqual(["day"]);
   });
 });
 

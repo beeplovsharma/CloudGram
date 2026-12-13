@@ -537,7 +537,8 @@ export class DriveController {
     const parts: SendPart[] = [];
     for (const item of ids.map((id) => this.item(id))) {
       if (!item.parts?.length) throw new DriveActionError(`“${item.name}” is a sample file with no contents.`);
-      parts.push(...this.partsToSend(item));
+      // A file received in a folder goes on in it, so the next person sees the folder too.
+      parts.push(...this.partsToSend(item, item.sharedFolder));
     }
     await this.send(to, parts);
   };

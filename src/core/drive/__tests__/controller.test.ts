@@ -1079,6 +1079,10 @@ describe("sharing folders", () => {
     expect(shared).toMatchObject({ name: "b.jpg", sharedFolder: "Trip/Day 1", folderPath: "/" });
     await drive.keepShared([shared.id], "/Inbox");
     expect(drive.getState().items.find((item) => !item.shared)).toMatchObject({ name: "b.jpg", folderPath: "/Inbox/Trip/Day 1" });
+
+    const [, alex] = await drive.recentChats();
+    await drive.sendToChat([shared.id], alex);
+    expect(storage.sent.map(({ part }) => [part.name, part.folder])).toEqual([["b.jpg", "Trip/Day 1"]]);
   });
 });
 
