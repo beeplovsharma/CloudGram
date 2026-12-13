@@ -19,6 +19,7 @@ import { DriveController } from "@/core/drive/controller";
 import type { DriveItem } from "@/core/drive/types";
 import { fileKind, mediaType, ROOT, storageByKind, totalBytes } from "@/core/drive/view";
 import { MAX_SUBTITLE_BYTES } from "@/core/drive/subtitles";
+import { isRawPhoto, readRawPreview } from "@/core/drive/rawPreview";
 import { LoginScreen } from "@/features/auth/LoginScreen";
 import { DriveScreen } from "@/features/drive/DriveScreen";
 import { usePreferences } from "./preferences";
@@ -98,8 +99,19 @@ function Drive({ preferences }: { preferences: Preferences }) {
       const chunks = drive.readRange(item, start, end, signal);
       return embedded.get(item.id)?.tap(start, chunks) ?? chunks;
     };
+    /** RAW photos show the JPEG inside them, which browsers can decode; only it and the directories are read. */
+    const previews = new Set<string>();
+    const openPreview = async (item: DriveItem) => {
+      const read = (offset: number, length: number) => collectBytes(drive.readRange(item, offset, offset + length), length);
+      const jpeg = await readRawPreview(read, item.size);
+      if (!jpeg) return null;
+      const url = URL.createObjectURL(new Blob([jpeg as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }));
+      previews.add(url);
+      return url;
+    };
     return {
       async open(item: DriveItem) {
+        if (isRawPhoto(item.name)) return openPreview(item);
         const watch = fileKind(item) === "videos" && isMatroska(item.name, mediaType(item)) && !embedded.has(item.id);
         if (watch) {
           embedded.set(
@@ -121,6 +133,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
         return url;
       },
       release(url: string) {
+        if (previews.delete(url)) return URL.revokeObjectURL(url);
         streamer.close(url);
         const id = embeddedByUrl.get(url);
         if (id === undefined) return;

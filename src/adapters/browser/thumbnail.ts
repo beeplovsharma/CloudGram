@@ -3,6 +3,8 @@
  * the drive can show them. Anything the browser can't read gets none.
  */
 
+import { isRawPhoto, readRawPreview, type ReadAt } from "@/core/drive/rawPreview";
+
 /** Telegram's document previews are at most 320 px a side and 200 KB. */
 const MAX_SIDE = 320;
 const MAX_BYTES = 200 * 1024;
@@ -12,6 +14,9 @@ const VIDEO_TIMEOUT_MS = 10_000;
 
 export async function makeThumbnail(file: File): Promise<Uint8Array | null> {
   try {
+    if (isRawPhoto(file.name)) {
+      return await rawThumbnail(async (offset, length) => new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()), file.size);
+    }
     const svg = file.type === "image/svg+xml" || /\.svg$/i.test(file.name);
     if (svg && file.size <= MAX_IMAGE_BYTES) return await viaImage(file);
     if (file.type.startsWith("image/") && file.size <= MAX_IMAGE_BYTES) {
@@ -46,6 +51,18 @@ function viaImage(file: File): Promise<Uint8Array | null> {
     image.onerror = () => resolve(null);
     image.src = url;
   }).finally(() => URL.revokeObjectURL(url));
+}
+
+/** A RAW photo's preview, drawn from the JPEG inside it: browsers can't decode the RAW itself. */
+async function rawThumbnail(read: ReadAt, size: number): Promise<Uint8Array | null> {
+  const jpeg = await readRawPreview(read, size);
+  if (!jpeg) return null;
+  const bitmap = await createImageBitmap(new Blob([jpeg as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }));
+  try {
+    return await encode(bitmap, bitmap.width, bitmap.height);
+  } finally {
+    bitmap.close();
+  }
 }
 
 /** Scales to fit 320 px and encodes as JPEG, lowering quality until it fits. */
@@ -109,6 +126,7 @@ export interface RangedFile {
  */
 export async function makeRangedThumbnail(file: RangedFile): Promise<Uint8Array | null> {
   try {
+    if (isRawPhoto(file.name)) return await rawThumbnail(file.read, file.size);
     if (file.type.startsWith("image/")) {
       if (file.size > MAX_IMAGE_BYTES) return null;
       const bytes = await file.read(0, file.size);

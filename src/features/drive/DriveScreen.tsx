@@ -63,6 +63,7 @@ import {
 import { FolderCards, type FolderPickKeys } from "./FolderCards";
 import { droppedTree, fromFolderPicker, type FolderFile, type PickedTree } from "./folderUpload";
 import { MediaViewer } from "./MediaViewer";
+import { createHandle } from "@ramka/react/lightbox";
 import { UpdateCard } from "./UpdateCard";
 import { PendingCard } from "./PendingCard";
 import { AboutDialog } from "./AboutDialog";
@@ -322,6 +323,8 @@ export function DriveScreen(props: DriveScreenProps) {
       });
   const [dropOver, setDropOver] = useState<string | null>(null);
   const [viewing, setViewing] = useState<DriveItem | null>(null);
+  /** The image viewer, which opens out of the image's preview in the list. */
+  const [imageViewer] = useState(() => createHandle());
   /** Selected files, by id. */
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   /** Selected folders, by path: the folder cards in My Drive. */
@@ -1954,6 +1957,7 @@ export function DriveScreen(props: DriveScreenProps) {
               <FilesView
                 files={files}
                 thumbnail={thumbnail}
+                viewer={media ? imageViewer : undefined}
                 onOpen={openFile}
                 onPick={pick}
                 selected={selected}
@@ -2158,6 +2162,7 @@ export function DriveScreen(props: DriveScreenProps) {
           subtitles={videoSubtitles}
           remux={media.remux}
           embedded={media.embedded}
+          viewer={imageViewer}
         />
       )}
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} version={appUpdate?.version} />

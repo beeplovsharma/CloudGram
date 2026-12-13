@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactElement } from "react";
 import type { DriveItem } from "@/core/drive/types";
 import { Star } from "lucide-react";
-import { extensionBadge, formatModified, formatSize, hasPreview } from "@/core/drive/view";
+import * as Lightbox from "@ramka/react/lightbox";
+import { extensionBadge, fileKind, formatModified, formatSize, hasPreview } from "@/core/drive/view";
 import { MoreButton } from "./menus";
 
 interface FileListProps {
@@ -19,6 +20,8 @@ interface FileListProps {
   onOpen?: (file: DriveItem) => void;
   /** Ids of the selected files. */
   selected?: ReadonlySet<string>;
+  /** The image viewer, which opens from (and closes back into) each image's preview. */
+  viewer?: Lightbox.LightboxHandle;
 }
 
 export interface PickKeys {
@@ -111,14 +114,31 @@ function usePreview(file: DriveItem, load: FileListProps["thumbnail"]) {
 }
 
 /** The file's preview, or its type badge until one loads (or when it has none). */
-function Preview({ file, load, className }: { file: DriveItem; load: FileListProps["thumbnail"]; className: string }) {
+function Preview(props: { file: DriveItem; load: FileListProps["thumbnail"]; viewer?: Lightbox.LightboxHandle; className: string }) {
+  const { file, load, viewer, className } = props;
   const { ref, url } = usePreview(file, load);
+  const image = (imageRef?: (node: HTMLImageElement | null) => void) => (
+    <img ref={imageRef} src={url ?? undefined} alt="" draggable={false} className="cg-appear absolute inset-0 size-full object-cover" />
+  );
   return (
     <span ref={ref} className={`relative grid shrink-0 place-items-center overflow-hidden ${className}`}>
-      {url ? (
-        <img src={url} alt="" draggable={false} className="cg-appear absolute inset-0 size-full object-cover" />
-      ) : (
+      {!url ? (
         <Badge name={file.name} />
+      ) : viewer && fileKind(file) === "images" ? (
+        // Only where the viewer morphs from and back to: clicks pass through to the file, which opens it as before.
+        <Lightbox.Trigger
+          handle={viewer}
+          itemId={file.id}
+          render={<span />}
+          type={undefined}
+          aria-haspopup={undefined}
+          aria-expanded={undefined}
+          className="pointer-events-none absolute inset-0 rounded-[inherit]"
+        >
+          {({ imageRef }) => image(imageRef)}
+        </Lightbox.Trigger>
+      ) : (
+        image()
       )}
     </span>
   );
@@ -141,7 +161,7 @@ function Badge({ name }: { name: string }) {
 }
 
 export function FileTable(props: FileListProps) {
-  const { files, now, wrap = asIs, itemProps = none, thumbnail } = props;
+  const { files, now, wrap = asIs, itemProps = none, thumbnail, viewer } = props;
   return (
     <div
       role={props.onPick ? "grid" : "table"}
@@ -167,7 +187,7 @@ export function FileTable(props: FileListProps) {
           className={`cg-row cg-glass-hover ${COLUMNS} mx-2 h-14 rounded-2xl pr-[17px] pl-[10px] select-none`}
         >
           <span role="cell" className="flex min-w-0 items-center gap-3 pr-3 max-sm:pr-0">
-            <Preview file={file} load={thumbnail} className="h-9 w-11 rounded-xl" />
+            <Preview file={file} load={thumbnail} viewer={viewer} className="h-9 w-11 rounded-xl" />
             <span className="min-w-0">
               <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold" title={file.name}>
                 <span className="truncate">{file.name}</span>
@@ -195,7 +215,7 @@ export function FileTable(props: FileListProps) {
 }
 
 export function FileGrid(props: FileListProps) {
-  const { files, now, wrap = asIs, itemProps = none, thumbnail } = props;
+  const { files, now, wrap = asIs, itemProps = none, thumbnail, viewer } = props;
   return (
     <ul
       aria-label="Files"
@@ -205,7 +225,7 @@ export function FileGrid(props: FileListProps) {
     >
       {files.map((file) => wrap(file,
         <li key={file.id} {...itemProps(file)} {...interactive(file, props)} role={props.onPick ? "option" : undefined} className={`cg-panel cg-tile cg-glass-hover min-w-0 rounded-[26px] p-3 select-none`}>
-          <Preview file={file} load={thumbnail} className="h-24 w-full rounded-[18px] bg-(--cg-field)" />
+          <Preview file={file} load={thumbnail} viewer={viewer} className="h-24 w-full rounded-[18px] bg-(--cg-field)" />
           <p className="mt-2.5 flex min-w-0 items-center gap-1.5 px-1.5 text-sm font-semibold" title={file.name}>
             <span className="truncate">{file.name}</span>
             {file.starred && <StarMark />}
