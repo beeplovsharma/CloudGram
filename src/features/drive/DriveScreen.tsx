@@ -665,20 +665,18 @@ export function DriveScreen(props: DriveScreenProps) {
     }
   };
 
-  /** A click or tap on a folder card: select it alone, add or remove it, or (a plain tap on a phone) open it. */
+  /**
+   * A click or tap on a folder card opens it. ⌘ or Ctrl, or a tap while
+   * something is selected, adds or removes it instead.
+   */
   const pickFolder = (path: string, keys: FolderPickKeys) => {
     const toggle = keys.toggle || (keys.touch && (selected.size > 0 || selectedFolders.size > 0));
-    if (keys.touch && !toggle) return openFolder(path);
-    if (toggle) {
-      setSelectedFolders((current) => {
-        const next = new Set(current);
-        if (!next.delete(path)) next.add(path);
-        return next;
-      });
-      return;
-    }
-    setSelected(new Set());
-    setSelectedFolders(new Set([path]));
+    if (!toggle) return openFolder(path);
+    setSelectedFolders((current) => {
+      const next = new Set(current);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
   };
   /** Tap and hold on a folder: selects it (or unselects it). */
   const holdFolder = (path: string) =>

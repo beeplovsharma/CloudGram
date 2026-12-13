@@ -13,8 +13,8 @@ interface FolderCardsProps {
   /** Drawn on each card; a folder unless said otherwise. */
   icon?: LucideIcon;
   /**
-   * Makes folders selectable: a click picks (double-click, Enter or a tap
-   * opens), as files do. Without it, a click opens.
+   * Makes folders selectable: a click goes here, which opens or picks it
+   * (⌘ or Ctrl). Without it, a click opens.
    */
   onPick?: (path: string, keys: FolderPickKeys) => void;
   /** Selected folders, by path. */
@@ -47,6 +47,8 @@ export function FolderCards(props: FolderCardsProps) {
             data-selected={selected.has(folder.path) ? "" : undefined}
             aria-pressed={onPick ? selected.has(folder.path) : undefined}
             onClick={(event) => {
+              // A double-click's second click lands in the folder just opened: ignore it.
+              if (event.detail > 1) return;
               // Enter or Space on the card (no pointer) opens it.
               if (!onPick || event.detail === 0) return onOpen(folder.path);
               onPick(folder.path, {
@@ -54,7 +56,6 @@ export function FolderCards(props: FolderCardsProps) {
                 touch: (event.nativeEvent as PointerEvent).pointerType === "touch",
               });
             }}
-            onDoubleClick={onPick ? () => onOpen(folder.path) : undefined}
             className={`cg-panel cg-card cg-glass-hover flex h-[70px] w-full items-center gap-3 rounded-[26px] px-4 text-left sm:gap-[15px] sm:px-[21px] data-[drop]:outline-2 data-[drop]:outline-(--cg-accent) data-[drop]:bg-(--cg-accent-soft) ${
               hasMenu ? "max-sm:pr-11 pointer-coarse:pr-11" : ""
             }`}
