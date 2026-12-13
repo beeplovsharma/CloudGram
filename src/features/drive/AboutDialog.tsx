@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { ArrowUpRight, Bug, Cloud, CodeXml, ShieldCheck, Tag, UserRound } from "lucide-react";
 import { Modal } from "./menus";
 
+/** Who makes CloudGram. Edit here to change what About says. */
 const AUTHOR = {
   name: "Beeplov Sharma",
   handle: "beeplovsharma",
@@ -13,9 +14,11 @@ const REPO = "https://github.com/beeplovsharma/CloudGram";
 export interface AboutDialogProps {
   open: boolean;
   onClose: () => void;
+  /** The app's version, when known better than the build's (the desktop app's own). */
   version?: string | null;
 }
 
+/** About CloudGram: what it is, who makes it, and where to find the code and report problems. */
 export function AboutDialog({ open, onClose, version }: AboutDialogProps) {
   return (
     <Modal open={open} onClose={onClose} title="About">

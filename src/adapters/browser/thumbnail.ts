@@ -93,3 +93,65 @@ function videoFrame(file: File): Promise<Uint8Array | null> {
     URL.revokeObjectURL(url);
   });
 }
+
+/** A file read in ranges rather than held as a File: one picked by path, or shared from another app. */
+export interface RangedFile {
+  name: string;
+  type: string;
+  size: number;
+  read(offset: number, length: number): Promise<Uint8Array>;
+}
+
+/**
+ * A preview for a file read in ranges. Images are read whole, up to the usual
+ * limit; a video's frame is decoded from the few ranges it needs, so even a
+ * large one is never read in full.
+ */
+export async function makeRangedThumbnail(file: RangedFile): Promise<Uint8Array | null> {
+  try {
+    if (file.type.startsWith("image/")) {
+      if (file.size > MAX_IMAGE_BYTES) return null;
+      const bytes = await file.read(0, file.size);
+      return await makeThumbnail(new File([bytes as Uint8Array<ArrayBuffer>], file.name, { type: file.type }));
+    }
+    if (file.type.startsWith("video/")) return await rangedVideoFrame(file);
+  } catch {
+    // Formats this platform can't decode.
+  }
+  return null;
+}
+
+async function rangedVideoFrame(file: RangedFile): Promise<Uint8Array | null> {
+  const mb = await import("mediabunny");
+  const input = new mb.Input({
+    formats: mb.ALL_FORMATS,
+    source: new mb.CustomSource({
+      getSize: () => file.size,
+      read: (start, end) => file.read(start, end - start),
+      maxCacheSize: 8 * 1024 * 1024,
+    }),
+  });
+  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), VIDEO_TIMEOUT_MS));
+  try {
+    return await Promise.race([
+      timeout,
+      (async () => {
+        const track = await input.getPrimaryVideoTrack();
+        if (!track || !(await track.canDecode())) return null;
+        const duration = await track.computeDuration().catch(() => 0);
+        const scale = Math.min(1, MAX_SIDE / Math.max(track.displayWidth, track.displayHeight, 1));
+        const sink = new mb.CanvasSink(track, {
+          width: Math.max(1, Math.round(track.displayWidth * scale)),
+          height: Math.max(1, Math.round(track.displayHeight * scale)),
+          fit: "fill",
+        });
+        const frame = await sink.getCanvas(Math.min(1, duration / 10));
+        if (!frame) return null;
+        const canvas = frame.canvas;
+        return encode(canvas as CanvasImageSource, canvas.width, canvas.height);
+      })(),
+    ]);
+  } finally {
+    input.dispose();
+  }
+}

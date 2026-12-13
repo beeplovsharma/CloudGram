@@ -1,0 +1,319 @@
+# Builds the apps: macOS (universal), Windows, Linux and Android.
+#
+# - Pushing a tag such as v0.1.0 builds them all into a DRAFT release with
+#   every installer attached. Nothing is public until you publish the draft.
+# - Running it by hand (Actions → Release → Run workflow) builds the apps
+#   ticked there, and keeps the installers as run artifacts, without a release.
+# - Pushing to a ci/… branch builds every app, or only those the commit
+#   message's first line names in brackets: [android], [macos], [windows], [linux], or
+#   [desktop] for the three computers. "Fix upload [android] [macos]" builds two.
+#
+# The desktop apps update themselves from the latest release's latest.json,
+# whose files are signed with TAURI_SIGNING_PRIVATE_KEY (+ _PASSWORD). Without
+# that key, the workflow still builds installers but skips updater artifacts.
+# To ship an update: bump "version" in package.json, tag it (v0.2.0), publish
+# the draft.
+#
+# Signing, once you have it, comes from repository secrets:
+#   Android: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS
+#            (without them the APK is signed with a throwaway key: it installs,
+#            but a later build signed with the real key can't update it)
+#   Updater: TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#   macOS:   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#            APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID (see the commented lines below)
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    # Test builds of every app, without a release: push to a ci/… branch.
+    branches: ["ci/**"]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: macOS
+        type: boolean
+        default: true
+      windows:
+        description: Windows
+        type: boolean
+        default: true
+      linux:
+        description: Linux
+        type: boolean
+        default: true
+      android:
+        description: Android
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Set only when building from a tag: then a draft release is made.
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+jobs:
+  # Which apps to build: all for a release, the ticked ones by hand, the named ones on a ci/… push.
+  plan:
+    name: Choose the apps
+    runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.pick.outputs.desktop }}
+      android: ${{ steps.pick.outputs.android }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+          IN_MACOS: ${{ inputs.macos }}
+          IN_WINDOWS: ${{ inputs.windows }}
+          IN_LINUX: ${{ inputs.linux }}
+          IN_ANDROID: ${{ inputs.android }}
+        run: |
+          set -euo pipefail
+          all="macos windows linux android"
+          if [ "$REF_TYPE" = tag ]; then
+            chosen="$all"
+          elif [ "$EVENT" = workflow_dispatch ]; then
+            chosen=""
+            for app in $all; do
+              ticked="IN_$(tr a-z A-Z <<<"$app")"
+              if [ "${!ticked}" = true ]; then chosen="$chosen $app"; fi
+            done
+          else
+            # [android], [macos], ... in the commit message's first line; none named means all.
+            # Only the first line, so a body that mentions the tags doesn't pick them.
+            chosen=$(head -n 1 <<<"$MESSAGE" | grep -oiE '\[(macos|mac|windows|win|linux|android|desktop|all)\]' | tr -d '[]' | tr 'A-Z' 'a-z' \
+              | sed -e 's/^mac$/macos/' -e 's/^win$/windows/' -e 's/^desktop$/macos windows linux/' -e "s/^all$/$all/" \
+              | tr '\n' ' ' || true)
+            if [ -z "${chosen// /}" ]; then chosen="$all"; fi
+          fi
+          # Each app once, in the usual order.
+          picked=""
+          for app in $all; do
+            if [[ " $chosen " == *" $app "* ]]; then picked="$picked $app"; fi
+          done
+          chosen="$picked"
+          desktop=$(jq -nc --arg chosen "$chosen" '
+            [
+              { key: "macos", name: "macOS (universal)", os: "macos-latest",
+                "rust-targets": "aarch64-apple-darwin,x86_64-apple-darwin", args: "--target universal-apple-darwin" },
+              { key: "windows", name: "Windows", os: "windows-latest", "rust-targets": "", args: "" },
+              { key: "linux", name: "Linux", os: "ubuntu-22.04", "rust-targets": "", args: "" }
+            ] | map(select(.key as $key | $chosen | split(" ") | index($key)))')
+          android=false
+          if [[ " $chosen " == *" android "* ]]; then android=true; fi
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "Building:$(echo " $chosen" | tr -s ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The tests, once, whichever apps are built.
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  desktop:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.desktop != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.desktop) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - run: npm ci
+
+      - name: Select updater signing mode
+        id: updater
+        shell: bash
+        env:
+          UPDATER_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$UPDATER_PRIVATE_KEY" ]; then
+            echo "config=" >> "$GITHUB_OUTPUT"
+          else
+            echo "config=--config src-tauri/tauri.no-updater.json" >> "$GITHUB_OUTPUT"
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not configured; building installers without updater artifacts."
+          fi
+
+      - name: Build
+        id: tauri
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update files (and latest.json) that the apps update from.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS signing and notarization: uncomment once the secrets exist.
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: ${{ env.RELEASE_TAG }}
+          releaseName: CloudGram ${{ env.RELEASE_TAG }}
+          releaseBody: Download the installer for your platform. Signed updater assets are included when TAURI_SIGNING_PRIVATE_KEY is configured.
+          releaseDraft: true
+          # Not a pre-release: the apps update from the latest release, which pre-releases never are.
+          prerelease: false
+          args: >-
+            ${{ matrix.args }}
+            ${{ steps.updater.outputs.config }}
+
+      - name: Collect the installers
+        shell: bash
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+        run: |
+          mkdir -p installers
+          node -e '
+            const fs = require("fs"), path = require("path");
+            for (const file of JSON.parse(process.env.ARTIFACT_PATHS)) {
+              fs.cpSync(file, path.join("installers", path.basename(file)), { recursive: true });
+            }'
+
+      - name: Keep the installers
+        uses: actions/upload-artifact@v5
+        with:
+          name: CloudGram-${{ runner.os }}
+          path: installers
+          if-no-files-found: error
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    # Alongside the desktop builds: only adding the APK to a release waits for them (below).
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      - name: Build the APK
+        run: |
+          set -euo pipefail
+          # The runner comes with the Android SDK and NDK; the newest NDK, else install one.
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_HOME" ] || [ ! -d "$NDK_HOME" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" > /dev/null
+            NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+          export NDK_HOME
+          echo "NDK: $NDK_HOME"
+          npx tauri android init --ci
+          # CloudGram's own Android code: Share → CloudGram, and transfers at full speed in the background.
+          node scripts/android-patch.mjs
+          # Phones round icons themselves: the full-bleed one.
+          npx tauri icon src-tauri/icon-source/icon-mobile.png
+          npx tauri android build --apk
+
+      - name: Sign the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          unsigned=$(find src-tauri/gen/android -name '*-release-unsigned.apk' | head -1)
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > release.jks
+          else
+            echo "::warning::No Android signing key in the secrets: signing with a throwaway key."
+            KEYSTORE_PASSWORD=throwaway-$RANDOM$RANDOM
+            KEY_ALIAS=cloudgram
+            keytool -genkeypair -keystore release.jks -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" -dname "CN=CloudGram"
+          fi
+          version=$(node -p "require('./package.json').version")
+          "$tools/zipalign" -f -p 4 "$unsigned" aligned.apk
+          "$tools/apksigner" sign --ks release.jks --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" --key-pass "pass:$KEYSTORE_PASSWORD" \
+            --out "CloudGram_${version}_android.apk" aligned.apk
+          "$tools/apksigner" verify "CloudGram_${version}_android.apk"
+          rm -f release.jks aligned.apk
+
+      - name: Keep the APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: CloudGram-Android
+          path: CloudGram_*_android.apk
+          if-no-files-found: error
+
+  # A release's APK, once the desktop builds have made the draft release to add it to.
+  android-release:
+    name: Add the APK to the release
+    if: github.ref_type == 'tag'
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: CloudGram-Android
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          draft: true
+          prerelease: false
+          files: CloudGram_*_android.apk

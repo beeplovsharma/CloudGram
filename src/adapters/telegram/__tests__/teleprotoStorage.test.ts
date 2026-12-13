@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Api, helpers, type TelegramClient } from "teleproto";
 import type { ByteSource } from "@/core/ports/storage";
+import type { ResumeStore } from "@/core/ports/resumeStore";
 import {
   createTeleprotoStorage,
   MAX_FILE_PARTS,
@@ -42,7 +43,7 @@ const sentAs = (id: number, request: any) =>
     seq: 0,
   });
 
-function setup(invoke: (request: any) => unknown = () => true) {
+function setup(invoke: (request: any) => unknown = () => true, resume?: ResumeStore) {
   const requests: any[] = [];
   const transfers: { kind: string; dcId: number }[] = [];
   const client = {
@@ -64,7 +65,7 @@ function setup(invoke: (request: any) => unknown = () => true) {
     getDialogs: vi.fn(async () => [{ entity: channel() }]),
   };
   const sleep = vi.fn(async () => {});
-  const storage = createTeleprotoStorage(async () => client as unknown as TelegramClient, CHANNEL_ID, { sleep });
+  const storage = createTeleprotoStorage(async () => client as unknown as TelegramClient, CHANNEL_ID, { sleep, resume });
   return { storage, client, requests, sleep, transfers };
 }
 
@@ -283,6 +284,36 @@ describe("resuming a part", () => {
     expect(missing.length).toBeGreaterThan(0);
     expect(progress[0]).toBeGreaterThan(0);
     expect(progress.at(-1)).toBe(11 * 1024 * KB);
+  });
+
+  it("carries on after a restart, from the chunks it noted down", async () => {
+    const kept = new Map<string, unknown>();
+    const resume: ResumeStore = {
+      get: <T,>(key: string) => kept.get(key) as T | undefined,
+      set: (key, value) => void kept.set(key, JSON.parse(JSON.stringify(value))),
+      delete: (key) => void kept.delete(key),
+      clear: () => kept.clear(),
+    };
+    const abort = new AbortController();
+    const before = setup((request) => {
+      if (request instanceof Api.upload.SaveBigFilePart && request.filePart === 10) abort.abort(new Error("closed"));
+      return respond(request);
+    }, resume);
+    const file = source(11 * 1024 * KB);
+    await expect(
+      before.storage.files.uploadPart({ name: "big", type: "", source: file, resumeKey: "k", signal: abort.signal })
+    ).rejects.toThrow("closed");
+    const first = before.requests.filter((r) => r instanceof Api.upload.SaveBigFilePart);
+    const firstIds = new Set(first.map((r) => r.filePart));
+    expect(kept.has("chunks:k")).toBe(true);
+
+    // A new page: nothing in memory, only what was noted down.
+    const after = setup(respond, resume);
+    await after.storage.files.uploadPart({ name: "big", type: "", source: file, resumeKey: "k" });
+    const second = after.requests.filter((r) => r instanceof Api.upload.SaveBigFilePart);
+    expect(new Set(second.map((r) => String(r.fileId)))).toEqual(new Set([String(first[0].fileId)]));
+    expect(second.every((r) => !firstIds.has(r.filePart))).toBe(true);
+    expect(kept.has("chunks:k")).toBe(false);
   });
 
   it("starts over when the same key comes with a different size", async () => {

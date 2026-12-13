@@ -38,5 +38,6 @@ const securityPolicy: Plugin = {
 export default defineConfig({
   plugins: [react(), tailwindcss(), securityPolicy],
   resolve: { alias: { "@": "/src" } },
+  // Shown in About.
   define: { __APP_VERSION__: JSON.stringify(version) },
 });

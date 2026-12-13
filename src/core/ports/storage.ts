@@ -19,6 +19,12 @@ export interface LocalFile extends ByteSource {
   type: string;
   /** A small JPEG preview, for images and videos the platform can read. */
   thumbnail?: () => Promise<Uint8Array | null>;
+  /**
+   * Where the platform can open this file again after a restart, so an
+   * unfinished upload carries on without the user picking it again. Opaque
+   * to the core; absent where the file can't be reopened.
+   */
+  origin?: string;
 }
 
 export interface PartUpload {

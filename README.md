@@ -9,14 +9,16 @@
 A personal cloud drive built on Telegram. No server overhead, no monthly fees, just seamless and secure file storage.
 
 [![Web](https://img.shields.io/badge/Web-any%20modern%20browser-0EA5E9?style=for-the-badge&logo=googlechrome&logoColor=white)](#web)
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-111111?style=for-the-badge&logo=apple&logoColor=white)](#macos)
-[![Windows](https://img.shields.io/badge/Windows-build%20from%20source-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#windows-and-linux)
-[![Linux](https://img.shields.io/badge/Linux-build%20from%20source-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#windows-and-linux)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2B%20Intel-111111?style=for-the-badge&logo=apple&logoColor=white)](#macos)
+[![Windows](https://img.shields.io/badge/Windows-10%2B-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#windows)
+[![Linux](https://img.shields.io/badge/Linux-x86__64-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#linux)
+[![Android](https://img.shields.io/badge/Android-preview-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#android)
 <br>
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-FFC131?style=for-the-badge&logo=tauri&logoColor=black)](https://tauri.app)
 [![Vite](https://img.shields.io/badge/Vite-7-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vite.dev)
+[![Release](https://img.shields.io/github/v/release/beeplovsharma/CloudGram?include_prereleases&style=for-the-badge&logo=github&color=1F883D)](https://github.com/beeplovsharma/CloudGram/releases)
 [![Stars](https://img.shields.io/github/stars/beeplovsharma/CloudGram?style=for-the-badge&logo=github&color=1F883D)](https://github.com/beeplovsharma/CloudGram/stargazers)
 
 [Features](#-features) •
@@ -73,11 +75,15 @@ encrypted vault.
 **Transfers**
 - Parallel uploads with automatic speed tuning, pause and resume
 - Downloads write straight to disk as they arrive (desktop app, Chrome and Edge), so even 20 GB files use almost no memory
+- **Pick up where you left off**: transfers still running when the app closed or the page reloaded are offered again on the next start. Pick the same files again and each upload **carries on from where it stopped**, back in its folder; downloads restart in one tap
+- **Share to CloudGram** on Android: share files from any file manager, gallery or app and they start uploading to My Drive
 
 **Everywhere**
-- **Desktop app** for macOS (Windows and Linux build from the same code), plus any modern browser
+- **Apps** for macOS, Windows, Linux and Android (preview), plus any modern browser
+- **Automatic updates** on desktop: the app offers each new version and installs it in one click, checked against a signing key built into the app
 - **Phone-ready**: tap and hold to select, ⋮ menus, a floating + button, swipe between photos; installable as an app from the browser
 - Dark and light themes, sign-in by phone number or **QR code**
+- **About** in the sidebar: the version, who makes CloudGram, the source code and where to report a problem
 
 ## 📸 Screenshots
 
@@ -124,7 +130,7 @@ npm run dev          # http://localhost:5173
 To host it, run `npm run build` and serve the `dist/` folder from any static
 host over HTTPS. There is no backend to deploy.
 
-### macOS
+### Building the apps yourself
 
 Open the downloaded `.dmg` and drag CloudGram into Applications. To build it
 yourself, run `npm run app:build` on macOS; the app and `.dmg` land in
@@ -160,6 +166,17 @@ written to `src-tauri/target/release/bundle/`.
 
 Download the `.apk` to your phone and open it. Android may ask you to allow
 installing apps from your browser or file manager. The Android app is a preview.
+
+### Releases
+
+To produce signed updater files, set `TAURI_SIGNING_PRIVATE_KEY` (the key's
+contents) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, or use your own key from
+`npx tauri signer generate` and put its public key in
+`src-tauri/tauri.conf.json`. The release workflow needs these as repository
+Actions secrets; without the private key it still builds installers but skips
+updater artifacts. Every platform at once is built by
+[`.github/workflows/release.yml`](.github/workflows/release.yml): push a tag
+such as `v0.1.0` and it makes a draft release with all the installers.
 
 ## 🚀 Getting started
 
@@ -281,6 +298,17 @@ TrueHD play nowhere. Download the file to play those tracks in another app.
 </details>
 
 <details>
+<summary><b>How do updates work?</b></summary>
+<br>
+The desktop apps check GitHub for a newer release a few seconds after starting
+and every few hours, or when you click <b>Check for updates</b> at the bottom of
+the sidebar. When there's one, a card offers it; <b>Update and restart</b>
+downloads it, checks its signature, installs it and reopens the app. Linux
+updates itself when installed as the AppImage; the <code>.deb</code> and <code>.rpm</code>
+update by installing the new package. Android updates by installing the new APK.
+</details>
+
+<details>
 <summary><b>Do people I share with need CloudGram?</b></summary>
 <br>
 No. Shared files arrive as ordinary Telegram messages they can open in any
@@ -300,12 +328,24 @@ npm run app:dev    # desktop app with live reload (needs Rust)
 npm run app:build  # desktop installer for this OS
 ```
 
+The Android project is generated, not kept in the repo. After
+`npx tauri android init`, run `node scripts/android-patch.mjs` to add
+CloudGram's own Android code: Share → CloudGram, and transfers that keep their
+speed in the background (CI does this too).
+
+CI builds every app for a version tag. To build only some, run the Release
+workflow by hand and tick them, or push to a `ci/…` branch with the apps in the
+first line of the commit message: `[android]`, `[macos]`, `[windows]`, `[linux]`
+or `[desktop]` (all three computers). A first line naming none builds them all.
+
 ```
 src/core/       pure logic and interfaces: no React, no Telegram
 src/adapters/   Telegram, browser and desktop implementations of those interfaces
 src/features/   screens and components
 src/app/        startup and preferences; picks the adapters
 src-tauri/      the native shell for desktop and mobile (Tauri)
+src-tauri/android/  CloudGram's own Android activity (Share → CloudGram)
+scripts/        build helpers, such as adding Share to the generated Android project
 docs/           how it all works
 ```
 
@@ -314,8 +354,10 @@ swap the Telegram library or add a platform, write a new adapter.
 
 ## 🗺️ Roadmap
 
-- [ ] Signed and notarized macOS releases, and Windows/Linux builds in CI
-- [ ] Android and iOS apps
+- [x] Desktop and Android builds for every release, in CI
+- [x] Share files to CloudGram from other Android apps
+- [ ] Signed and notarized macOS and Windows releases
+- [ ] iOS app, and a phone-tuned Android app
 - [ ] Catalog snapshots, so a large drive opens without replaying its whole history
 - [ ] Live updates from other devices without reloading
 
@@ -323,6 +365,12 @@ swap the Telegram library or add a platform, write a new adapter.
 
 Issues and pull requests are welcome. Run `npm test` and `npm run build`
 before opening one, and keep `src/core` free of UI and Telegram code.
+
+## 👤 Author
+
+CloudGram is made by **Beeplov Sharma** ([@beeplovsharma](https://github.com/beeplovsharma)).
+If it's useful to you, a ⭐ on the repo helps others find it. Found a bug or
+have an idea? [Open an issue](https://github.com/beeplovsharma/CloudGram/issues/new).
 
 ## 🙏 Credits
 
