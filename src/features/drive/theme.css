@@ -144,7 +144,13 @@ button.cg-panel.cg-panel:hover {
   contain-intrinsic-size: auto 180px;
 }
 
-.cg :focus-visible {
+.cg :focus-visible:not([data-glass-host] input) {
+  outline: 2px solid var(--cg-accent);
+  outline-offset: 2px;
+}
+
+/* A glass field shows focus on its pill, not on the bare input inside it. */
+.cg [data-glass-host]:has(input:focus-visible) {
   outline: 2px solid var(--cg-accent);
   outline-offset: 2px;
 }
@@ -338,7 +344,8 @@ button.cg-panel.cg-panel:hover {
       scale 120ms ease;
   }
 
-  .cg :where(button):not(:disabled):active {
+  /* Glass buttons swell when pressed instead. */
+  .cg :where(button):not(:disabled, [data-glass-host]):active {
     scale: 0.96;
   }
 }

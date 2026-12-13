@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* The app themes by a `dark` class on <html> (preferences.ts), not the system setting. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 html {
   background: #eef0fb;
 }

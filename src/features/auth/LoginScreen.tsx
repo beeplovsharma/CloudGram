@@ -4,6 +4,8 @@ import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
 import { GLIDE, RISE } from "../motion";
 import { CodeInput } from "./CodeInput";
+import { GlassButton, GlassCard, type GlassOptics } from "@/components/liquid-glass";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
 import "../drive/theme.css";
 import type { AuthState } from "@/core/auth/controller";
 import type { SentCode } from "@/core/ports/telegramAuth";
@@ -27,12 +29,13 @@ interface LoginScreenProps {
   notice?: string;
 }
 
-const PRIMARY =
-  "cg-glow flex h-12 w-full items-center justify-center gap-2 rounded-full bg-(--cg-accent) text-sm font-semibold text-(--cg-on-accent) hover:brightness-105 disabled:opacity-60";
-const SECONDARY =
-  "h-11 w-full rounded-full text-sm font-medium text-(--cg-accent-text) hover:bg-(--cg-hover) disabled:opacity-60";
-const INPUT =
-  "h-12 w-full rounded-full border border-(--cg-line) bg-(--cg-field) px-5 text-base outline-none! placeholder:text-(--cg-faint) focus:border-(--cg-accent)";
+// Tinted glass takes its colour from the button's own background.
+const PRIMARY = "w-full bg-(--cg-accent) text-(--cg-on-accent)";
+const SECONDARY = "w-full font-medium";
+const INPUT = "w-full";
+const INPUT_TEXT = "placeholder:text-(--cg-faint)";
+// On a dark page the fields take Apple's dark fill (#767680 at 24%), not the default black.
+const FIELD_OPTICS: GlassOptics = { dark: { tintColor: "#767680", tint: 0.24 } };
 
 const CODE_SENT: Record<SentCode["delivery"], string> = {
   app: "We sent it to your Telegram app. Open Telegram on a device where you’re signed in.",
@@ -53,10 +56,17 @@ function Heading({ title, children }: { title: string; children?: ReactNode }) {
 
 function SubmitButton({ busy, children }: { busy: boolean; children: ReactNode }) {
   return (
-    <button type="submit" disabled={busy} className={PRIMARY}>
-      {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
+    <GlassButton
+      material="tinted"
+      size="lg"
+      type="submit"
+      disabled={busy}
+      icon={busy ? <Loader2 className="animate-spin" aria-hidden /> : undefined}
+      iconPosition="start"
+      className={PRIMARY}
+    >
       {children}
-    </button>
+    </GlassButton>
   );
 }
 
@@ -67,7 +77,7 @@ function FieldForm(props: {
   busy: boolean;
   onSubmit: (value: string) => void;
   initial?: string;
-  input: React.InputHTMLAttributes<HTMLInputElement>;
+  input: Pick<React.InputHTMLAttributes<HTMLInputElement>, "type" | "autoComplete" | "placeholder" | "inputMode" | "className">;
 }) {
   const [value, setValue] = useState(props.initial ?? "");
   const send = (event: FormEvent) => {
@@ -76,13 +86,17 @@ function FieldForm(props: {
   };
   return (
     <form onSubmit={send} noValidate className="space-y-3">
-      <input
+      <GlassInput
         {...props.input}
+        size="lg"
         aria-label={props.label}
+        clearLabel={`Clear ${props.label.toLowerCase()}`}
         autoFocus
         value={value}
-        onChange={(event) => setValue(event.target.value)}
-        className={`${INPUT} ${props.input.className ?? ""}`}
+        onValueChange={setValue}
+        className={INPUT}
+        optics={FIELD_OPTICS}
+        inputClassName={`${INPUT_TEXT} ${props.input.className ?? ""}`}
       />
       <SubmitButton busy={props.busy}>{props.submit}</SubmitButton>
     </form>
@@ -105,25 +119,33 @@ function CredentialsForm(props: {
         props.onSubmit(apiId, apiHash);
       }}
     >
-      <input
+      <GlassInput
+        size="lg"
         aria-label="API ID"
+        clearLabel="Clear API ID"
         placeholder="api_id"
         inputMode="numeric"
         autoComplete="off"
         autoFocus
         value={apiId}
-        onChange={(event) => setApiId(event.target.value)}
+        onValueChange={setApiId}
         className={INPUT}
+        optics={FIELD_OPTICS}
+        inputClassName={INPUT_TEXT}
       />
-      <input
+      <GlassInput
+        size="lg"
         aria-label="API hash"
+        clearLabel="Clear API hash"
         placeholder="api_hash"
         autoComplete="off"
         autoCapitalize="off"
         spellCheck={false}
         value={apiHash}
-        onChange={(event) => setApiHash(event.target.value)}
+        onValueChange={setApiHash}
         className={INPUT}
+        optics={FIELD_OPTICS}
+        inputClassName={INPUT_TEXT}
       />
       <SubmitButton busy={props.busy}>Continue</SubmitButton>
     </form>
@@ -201,9 +223,9 @@ function Step({ state, actions }: Omit<LoginScreenProps, "notice">) {
             onSubmit={actions.submitPhone}
             input={{ type: "tel", autoComplete: "tel", placeholder: "+1 555 123 4567" }}
           />
-          <button type="button" disabled={busy} onClick={actions.startQr} className={SECONDARY}>
+          <GlassButton size="lg" disabled={busy} onClick={actions.startQr} className={SECONDARY}>
             Sign in with a QR code
-          </button>
+          </GlassButton>
           <p className="text-center text-xs text-(--cg-muted)">
             Using API ID {state.apiId}.{" "}
             <button
@@ -252,9 +274,9 @@ function Step({ state, actions }: Omit<LoginScreenProps, "notice">) {
               }}
             />
           )}
-          <button type="button" disabled={busy} onClick={actions.backToPhone} className={SECONDARY}>
+          <GlassButton size="lg" disabled={busy} onClick={actions.backToPhone} className={SECONDARY}>
             Change number
-          </button>
+          </GlassButton>
         </>
       );
     case "password":
@@ -270,9 +292,9 @@ function Step({ state, actions }: Omit<LoginScreenProps, "notice">) {
             onSubmit={actions.submitPassword}
             input={{ type: "password", autoComplete: "current-password", placeholder: "Password" }}
           />
-          <button type="button" disabled={busy} onClick={actions.backToPhone} className={SECONDARY}>
+          <GlassButton size="lg" disabled={busy} onClick={actions.backToPhone} className={SECONDARY}>
             Start over
-          </button>
+          </GlassButton>
         </>
       );
     case "qr":
@@ -282,9 +304,9 @@ function Step({ state, actions }: Omit<LoginScreenProps, "notice">) {
             On your phone, open Telegram, go to Settings, then Devices, then Link Desktop Device.
           </Heading>
           <QrImage link={qrLink} />
-          <button type="button" onClick={actions.backToPhone} className={SECONDARY}>
+          <GlassButton size="lg" onClick={actions.backToPhone} className={SECONDARY}>
             Use phone number instead
-          </button>
+          </GlassButton>
         </>
       );
     case "consent":
@@ -306,9 +328,9 @@ function Step({ state, actions }: Omit<LoginScreenProps, "notice">) {
           >
             <SubmitButton busy={busy}>Allow and continue</SubmitButton>
           </form>
-          <button type="button" disabled={busy} onClick={actions.logout} className={SECONDARY}>
+          <GlassButton size="lg" disabled={busy} onClick={actions.logout} className={SECONDARY}>
             Cancel and log out
-          </button>
+          </GlassButton>
         </>
       );
     case "offline":
@@ -317,13 +339,13 @@ function Step({ state, actions }: Omit<LoginScreenProps, "notice">) {
           <Heading title="Can’t connect">
             {state.hasSavedLogin && "Your login is saved on this device."}
           </Heading>
-          <button type="button" disabled={busy} onClick={actions.retry} className={PRIMARY}>
+          <GlassButton material="tinted" size="lg" disabled={busy} onClick={actions.retry} className={PRIMARY}>
             Try again
-          </button>
+          </GlassButton>
           {state.hasSavedLogin && (
-            <button type="button" disabled={busy} onClick={actions.logout} className={SECONDARY}>
+            <GlassButton size="lg" disabled={busy} onClick={actions.logout} className={SECONDARY}>
               Log out
-            </button>
+            </GlassButton>
           )}
         </>
       );
@@ -341,7 +363,7 @@ export function LoginScreen({ state, actions, notice }: LoginScreenProps) {
   return (
     <div className="cg flex h-dvh overflow-y-auto overscroll-contain p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
       <main className="m-auto w-full max-w-[400px] space-y-4">
-        <div className="cg-panel space-y-5 rounded-[32px] px-6 py-8 sm:px-8">
+        <GlassCard className="space-y-5 rounded-[32px] px-6 py-8 sm:px-8">
           <span className="cg-glow mx-auto grid size-12 place-items-center rounded-2xl bg-(--cg-accent) text-(--cg-on-accent)">
             <Cloud className="size-6" strokeWidth={2.2} aria-hidden />
           </span>
@@ -366,7 +388,7 @@ export function LoginScreen({ state, actions, notice }: LoginScreenProps) {
               </m.p>
             )}
           </AnimatePresence>
-        </div>
+        </GlassCard>
         {notice && (
           <p className="rounded-2xl bg-(--cg-accent-soft) px-4 py-3 text-center text-xs leading-5 text-(--cg-accent-text)">
             {notice}
