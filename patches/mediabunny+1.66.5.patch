@@ -1,0 +1,17 @@
+diff --git a/node_modules/mediabunny/dist/modules/src/matroska/matroska-demuxer.js b/node_modules/mediabunny/dist/modules/src/matroska/matroska-demuxer.js
+index 631a80d..1fb182b 100644
+--- a/node_modules/mediabunny/dist/modules/src/matroska/matroska-demuxer.js
++++ b/node_modules/mediabunny/dist/modules/src/matroska/matroska-demuxer.js
+@@ -1086,10 +1086,8 @@ export class MatroskaDemuxer extends Demuxer {
+                 {
+                     if (!this.currentTrack)
+                         break;
+-                    const enabled = size === 0 ? 1 : readUnsignedInt(slice, size);
+-                    if (!enabled) {
+-                        this.currentTrack = null;
+-                    }
++                    // CloudGram: tracks marked disabled are kept, as VLC and mpv do. Releases often mark
++                    // every audio track but the default one disabled, which would hide the others.
+                 }
+                 ;
+                 break;
