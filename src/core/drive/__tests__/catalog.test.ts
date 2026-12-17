@@ -25,6 +25,17 @@ describe("catalog entries", () => {
     expect(decodeEntry(text)).toEqual(entry);
   });
 
+  it("keeps a video's seek strip, copies included, and drops a broken one but not the file", () => {
+    const video: AddFileEntry = { ...entry, strip: { messageId: 9, size: 5 } };
+    expect(decodeEntry(encodeEntry(video))).toEqual(video);
+    expect(decodeEntry(wire({ strip: { msg: 0, size: 5 } }))).not.toHaveProperty("strip");
+    expect(decodeEntry(wire({ strip: "x" }))?.op).toBe("add");
+    const catalog = new Catalog();
+    catalog.apply(video);
+    catalog.apply({ op: "copy", id: "f2", from: "f1", name: "b.pdf", folder: "/", at: 2 });
+    expect(catalog.items.map((item) => item.strip)).toEqual([video.strip, video.strip]);
+  });
+
   it("ignores messages that are not entries", () => {
     expect(decodeEntry("hello")).toBeNull();
     expect(decodeEntry(`${ENTRY_PREFIX}{not json`)).toBeNull();

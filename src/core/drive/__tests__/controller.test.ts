@@ -780,6 +780,41 @@ describe("previews", () => {
     expect(await drive.thumbnail(image)).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  const video = (seekStrip: () => Promise<Uint8Array | null>): LocalFile => ({
+    name: "film.mp4",
+    type: "video/mp4",
+    size: 10,
+    seekStrip,
+    read: async (_, length) => new Uint8Array(length),
+  });
+
+  it("stores a video's seek strip beside it, fetches it once, and deletes it with the file", async () => {
+    const storage = createMemoryStorage();
+    const download = vi.spyOn(storage.files, "downloadPart");
+    const { drive } = setup(storage);
+    await drive.load();
+    drive.upload([video(async () => new Uint8Array([1, 2, 3]))], "/");
+    await settled(drive);
+    const [item] = drive.getState().items;
+    expect(item.strip?.size).toBe(3);
+    expect([...(await drive.seekStrip(item))!]).toEqual([1, 2, 3]);
+    await drive.seekStrip(item);
+    expect(download).toHaveBeenCalledTimes(1);
+    await drive.deleteForever([item.id]);
+    expect(storage.messages.has(item.strip!.messageId)).toBe(false);
+  });
+
+  it("uploads a video without a strip when making one fails", async () => {
+    const { drive } = setup();
+    await drive.load();
+    drive.upload([video(() => Promise.reject(new Error("decode")))], "/");
+    await settled(drive);
+    expect(drive.getState().uploads[0].status).toBe("done");
+    const [item] = drive.getState().items;
+    expect(item.strip).toBeUndefined();
+    expect(await drive.seekStrip(item)).toBeNull();
+  });
 });
 
 describe("reading a range", () => {

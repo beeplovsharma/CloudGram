@@ -7,7 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { LocalFile } from "@/core/ports/storage";
 import { mediaType } from "@/core/drive/view";
 import { isTauri } from "./tauriFileSaver";
-import { makeRangedThumbnail } from "./thumbnail";
+import { makeRangedThumbnail, makeSeekStrip } from "./thumbnail";
 
 interface Picked {
   path: string;
@@ -27,7 +27,7 @@ function fromPicked({ path, name, size }: Picked): LocalFile {
   const read = async (offset: number, length: number) =>
     new Uint8Array(await invoke<ArrayBuffer>("picked_read", { path, offset, length }));
   const file = { name, type, size, read };
-  return { ...file, origin: PREFIX + path, thumbnail: () => makeRangedThumbnail(file) };
+  return { ...file, origin: PREFIX + path, thumbnail: () => makeRangedThumbnail(file), seekStrip: () => makeSeekStrip(file) };
 }
 
 /** Asks for files to upload. Empty when the user closes the dialog. */

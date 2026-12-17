@@ -130,6 +130,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
       },
       embedded: (item: DriveItem) => embedded.get(item.id) ?? null,
       remux: (item: DriveItem) => openRemuxer({ size: item.size, read: reader(item) }),
+      seekStrip: drive.seekStrip,
       async read(item: DriveItem) {
         if (item.size > MAX_SUBTITLE_BYTES) throw new RangeError("Too large");
         return collectBytes(drive.readRange(item, 0, item.size), item.size);

@@ -6,6 +6,9 @@ export interface ByteSource {
   read(offset: number, length: number): Promise<Uint8Array>;
 }
 
+/** Frames to a side in a seek strip (LocalFile.seekStrip). */
+export const SEEK_STRIP_COLUMNS = 10;
+
 /** `length` bytes from `offset`. */
 export interface ByteRange {
   offset: number;
@@ -19,6 +22,12 @@ export interface LocalFile extends ByteSource {
   type: string;
   /** A small JPEG preview, for images and videos the platform can read. */
   thumbnail?: () => Promise<Uint8Array | null>;
+  /**
+   * Seek-bar previews for a video: SEEK_STRIP_COLUMNS² small frames in one
+   * JPEG grid, row by row, frame i taken (i + 0.5) / count of the way in.
+   * Null for anything else, or when the platform can't decode it.
+   */
+  seekStrip?: () => Promise<Uint8Array | null>;
   /**
    * Where the platform can open this file again after a restart, so an
    * unfinished upload carries on without the user picking it again. Opaque

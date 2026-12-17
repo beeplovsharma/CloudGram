@@ -14,7 +14,7 @@
  *
  * Speed, volume and subtitle style are remembered in this browser.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { RemuxAudioTrack, Remuxer } from "@/adapters/browser/remuxPlayback";
 import type { EmbeddedSubtitles, EmbeddedTrack } from "@/adapters/browser/embeddedSubtitles";
 import {
@@ -39,6 +39,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { SEEK_STRIP_COLUMNS } from "@/core/ports/storage";
 import { cueTextAt, decodeSubtitles, MAX_SUBTITLE_BYTES, parseSubtitles, plain, type Cue } from "@/core/drive/subtitles";
 
 /** A subtitle file beside the video in the drive. */
@@ -59,6 +60,8 @@ export interface VideoPlayerProps {
   /** The stream, or a PLAY_IN_APP URL to read and play the file through the app. */
   src: string;
   poster?: string;
+  /** Seek-bar previews: a URL of the video's seek strip (LocalFile.seekStrip). */
+  strip?: string;
   subtitles: readonly SubtitleSource[];
   /** The browser can't play it. */
   onError: () => void;
@@ -188,6 +191,18 @@ function codecLabel(track: RemuxAudioTrack): string {
   return channels ? `${codec} ${channels}` : codec;
 }
 
+/** The seek strip's frame nearest `fraction` of the way in, as a background. */
+export function stripTile(url: string, fraction: number): CSSProperties {
+  const count = SEEK_STRIP_COLUMNS ** 2;
+  const index = Math.min(Math.max(Math.floor(fraction * count), 0), count - 1);
+  const step = 100 / (SEEK_STRIP_COLUMNS - 1);
+  return {
+    backgroundImage: `url("${url}")`,
+    backgroundSize: `${SEEK_STRIP_COLUMNS * 100}% ${SEEK_STRIP_COLUMNS * 100}%`,
+    backgroundPosition: `${(index % SEEK_STRIP_COLUMNS) * step}% ${Math.floor(index / SEEK_STRIP_COLUMNS) * step}%`,
+  };
+}
+
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
   const whole = Math.floor(seconds);
@@ -246,7 +261,7 @@ interface Box {
 const BAR_BUTTON =
   "grid size-9 shrink-0 place-items-center rounded-full text-white/90 hover:bg-white/15 hover:text-white disabled:opacity-40 pointer-coarse:size-10";
 
-export function VideoPlayer({ src, poster, subtitles, onError, remux, embedded, overlay }: VideoPlayerProps) {
+export function VideoPlayer({ src, poster, strip, subtitles, onError, remux, embedded, overlay }: VideoPlayerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -905,12 +920,19 @@ export function VideoPlayer({ src, poster, subtitles, onError, remux, embedded, 
                   {scrub && <div className="absolute inset-y-0 left-0 bg-white/30" style={{ width: scrub.x }} />}
                   <div className="absolute inset-y-0 left-0 bg-(--cg-accent)" style={{ width: `${played}%` }} />
                 </div>
+                {scrub && strip && (
+                  <div
+                    aria-hidden
+                    className="pointer-events-none absolute bottom-full mb-10 h-[90px] w-40 -translate-x-1/2 rounded-md bg-black bg-no-repeat shadow-lg ring-1 ring-white/10"
+                    style={{ left: Math.min(Math.max(scrub.x, 80), scrub.width - 80), ...stripTile(strip, scrub.time / duration) }}
+                  />
+                )}
                 {scrub && (
                   <span
                     aria-hidden
                     className="pointer-events-none absolute bottom-full mb-2.5 -translate-x-1/2 rounded-md bg-black/85 px-2 py-1 text-xs font-semibold text-white tabular-nums shadow-lg ring-1 ring-white/10"
-                    // Kept inside the bar at its ends.
-                    style={{ left: Math.min(Math.max(scrub.x, 26), scrub.width - 26) }}
+                    // Kept inside the bar at its ends; under the frame, when there is one.
+                    style={{ left: Math.min(Math.max(scrub.x, strip ? 80 : 26), scrub.width - (strip ? 80 : 26)) }}
                   >
                     {formatTime(scrub.time)}
                   </span>

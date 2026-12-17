@@ -34,6 +34,8 @@ export interface MediaViewerProps {
   remux?: (video: DriveItem) => Promise<Remuxer | null>;
   /** Subtitles inside an MKV or WebM video, once it's open. */
   embedded?: (video: DriveItem) => EmbeddedSubtitles | null;
+  /** A video's seek-bar previews as one JPEG grid. */
+  seekStrip?: (video: DriveItem) => Promise<Uint8Array | null>;
 }
 
 const NO_SUBTITLES: SubtitleSource[] = [];
@@ -46,7 +48,7 @@ const ICON_BUTTON =
 const SWIPE_PX = 50;
 
 export function MediaViewer(props: MediaViewerProps) {
-  const { files, current, onChange, open, release, thumbnail, onDownload, subtitles, remux, embedded } = props;
+  const { files, current, onChange, open, release, thumbnail, onDownload, subtitles, remux, embedded, seekStrip } = props;
   const root = useContext(ThemeRoot);
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [poster, setPoster] = useState<string | null>(null);
@@ -91,6 +93,23 @@ export function MediaViewer(props: MediaViewerProps) {
       if (url) URL.revokeObjectURL(url);
     };
   }, [current, thumbnail]);
+
+  const [strip, setStrip] = useState<string | null>(null);
+  useEffect(() => {
+    setStrip(null);
+    if (!current?.strip || !seekStrip) return;
+    let live = true;
+    let url: string | null = null;
+    void seekStrip(current).then((bytes) => {
+      if (!live || !bytes) return;
+      url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }));
+      setStrip(url);
+    });
+    return () => {
+      live = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [current, seekStrip]);
 
   useEffect(() => {
     if (!current) return;
@@ -199,6 +218,7 @@ export function MediaViewer(props: MediaViewerProps) {
                 key={load.url}
                 src={load.url}
                 poster={poster ?? undefined}
+                strip={strip ?? undefined}
                 subtitles={videoSubtitles}
                 remux={videoRemux}
                 embedded={current && embedded ? embedded(current) : null}

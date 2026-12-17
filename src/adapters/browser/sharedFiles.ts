@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { LocalFile } from "@/core/ports/storage";
 import { isTauri } from "./tauriFileSaver";
-import { makeRangedThumbnail } from "./thumbnail";
+import { makeRangedThumbnail, makeSeekStrip } from "./thumbnail";
 
 interface SharedEntry {
   id: number;
@@ -32,7 +32,7 @@ function fromShared(entry: SharedEntry): LocalFile {
   const read = async (offset: number, length: number) =>
     fromBase64(await invoke<string>("shared_read", { id: entry.id, offset, length }));
   const file = { name: entry.name, type: entry.type, size: entry.size, read };
-  return { ...file, thumbnail: () => makeRangedThumbnail(file) };
+  return { ...file, thumbnail: () => makeRangedThumbnail(file), seekStrip: () => makeSeekStrip(file) };
 }
 
 /** The files shared since the last call, each handed over once, even to calls at the same time. Empty outside the Android app. */

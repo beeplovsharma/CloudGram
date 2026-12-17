@@ -32,6 +32,8 @@ export interface DriveItem {
   storedName?: string;
   /** The messages holding the bytes, in order. Absent for sample files. */
   parts?: StoredPart[];
+  /** A video's seek-bar previews, as one JPEG grid (see LocalFile.seekStrip). */
+  strip?: StoredPart;
 }
 
 /** One message in the storage channel holding part of a file. */

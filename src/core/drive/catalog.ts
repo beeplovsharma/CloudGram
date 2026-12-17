@@ -5,6 +5,7 @@
  * however large the library is.
  *
  *   cloudgram/1 {"op":"add","id":"…","name":"a.pdf","size":10,…,"parts":[{"msg":7,"size":10}]}
+ *               a video's may add "strip":{"msg":8,"size":…}, its seek-bar previews
  *   cloudgram/1 {"op":"rename","id":"…","name":"b.pdf","at":…}
  *   cloudgram/1 {"op":"move","id":"…","folder":"/Work","at":…}
  *   cloudgram/1 {"op":"copy","id":"<new>","name":"a.pdf","folder":"/","at":…} plus the source id
@@ -26,6 +27,8 @@
  * no ids when the folder had no files. Versions that don't know the tags see
  * the files trashed one by one, as before.
  * A copy names the same messages as its source, so nothing is uploaded again.
+ * Versions that don't know `strip` ignore it, and leave its message behind
+ * when the file is deleted.
  * Vault entries hold only what's encrypted (vaultCrypto.ts): `vault` the
  * password-wrapped vault key, the latest one counting; `unvault` removes the
  * (by then empty) vault and its password; `vadd` a vault file's
@@ -52,6 +55,7 @@ export interface AddFileEntry {
   /** Epoch milliseconds. */
   at: number;
   parts: StoredPart[];
+  strip?: StoredPart;
 }
 
 export interface RenameEntry {
@@ -203,8 +207,18 @@ export function encodeEntry(entry: CatalogEntry): string {
     return ENTRY_PREFIX + JSON.stringify({ op, id, sealed, at, parts: parts.map((p) => ({ msg: p.messageId, size: p.size })) });
   }
   if (entry.op !== "add") return ENTRY_PREFIX + JSON.stringify(entry);
-  const { op, id, name, size, type, folder, at, parts } = entry;
-  const wire = { op, id, name, size, type, folder, at, parts: parts.map((p) => ({ msg: p.messageId, size: p.size })) };
+  const { op, id, name, size, type, folder, at, parts, strip } = entry;
+  const wire = {
+    op,
+    id,
+    name,
+    size,
+    type,
+    folder,
+    at,
+    parts: parts.map((p) => ({ msg: p.messageId, size: p.size })),
+    ...(strip && { strip: { msg: strip.messageId, size: strip.size } }),
+  };
   return ENTRY_PREFIX + JSON.stringify(wire);
 }
 
@@ -302,7 +316,11 @@ export function decodeEntry(text: string): CatalogEntry | null {
   if (!isText(type, 255) || !isFolder(folder)) return null;
   const parts = decodeParts(raw.parts, size);
   if (!parts) return null;
-  return { op: "add", id, name, size, type, folder, at, parts };
+  const strip = raw.strip as Record<string, unknown> | undefined;
+  // A broken strip only loses the previews, not the file.
+  const ok = isCount(strip?.msg) && strip.msg !== 0 && isCount(strip?.size) && strip.size !== 0;
+  const entry: AddFileEntry = { op: "add", id, name, size, type, folder, at, parts };
+  return ok ? { ...entry, strip: { messageId: strip.msg as number, size: strip.size as number } } : entry;
 }
 
 export function itemFromEntry(entry: AddFileEntry): DriveItem {
@@ -315,6 +333,7 @@ export function itemFromEntry(entry: AddFileEntry): DriveItem {
     modifiedAt: entry.at,
     storedName: entry.name,
     parts: entry.parts,
+    ...(entry.strip && { strip: entry.strip }),
   };
 }
 

@@ -2,6 +2,7 @@
  * Small JPEG previews of picked images and videos, sent with the upload so
  * the drive can show them. Anything the browser can't read gets none.
  */
+import { SEEK_STRIP_COLUMNS } from "@/core/ports/storage";
 
 /** Telegram's document previews are at most 320 px a side and 200 KB. */
 const MAX_SIDE = 320;
@@ -152,6 +153,69 @@ async function rangedVideoFrame(file: RangedFile): Promise<Uint8Array | null> {
       })(),
     ]);
   } finally {
+    input.dispose();
+  }
+}
+
+/** One frame of a seek strip, in CSS pixels as the player shows it. */
+const STRIP_TILE = { width: 160, height: 90 };
+/** Shorter videos are quick to scrub without previews. */
+const STRIP_MIN_SECONDS = 30;
+/** Long enough for a feature-length film; the upload waits for it at most this long. */
+const STRIP_TIMEOUT_MS = 90_000;
+
+/**
+ * Seek-bar previews for a video (LocalFile.seekStrip), decoded from the
+ * ranges they need, so a large file is never read whole. Null when it's
+ * short or can't be decoded here.
+ */
+export async function makeSeekStrip(file: RangedFile): Promise<Uint8Array | null> {
+  if (!file.type.startsWith("video/")) return null;
+  const mb = await import("mediabunny");
+  const input = new mb.Input({
+    formats: mb.ALL_FORMATS,
+    source: new mb.CustomSource({
+      getSize: () => file.size,
+      read: (start, end) => file.read(start, end - start),
+      maxCacheSize: 8 * 1024 * 1024,
+    }),
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), STRIP_TIMEOUT_MS)));
+  try {
+    return await Promise.race([
+      timeout,
+      (async () => {
+        const track = await input.getPrimaryVideoTrack();
+        if (!track || !(await track.canDecode())) return null;
+        const duration = await track.computeDuration();
+        if (!(duration >= STRIP_MIN_SECONDS)) return null;
+        const grid = document.createElement("canvas");
+        grid.width = STRIP_TILE.width * SEEK_STRIP_COLUMNS;
+        grid.height = STRIP_TILE.height * SEEK_STRIP_COLUMNS;
+        const context = grid.getContext("2d");
+        if (!context) return null;
+        context.fillStyle = "#000";
+        context.fillRect(0, 0, grid.width, grid.height);
+        const count = SEEK_STRIP_COLUMNS ** 2;
+        const times = Array.from({ length: count }, (_, index) => ((index + 0.5) / count) * duration);
+        const sink = new mb.CanvasSink(track, { ...STRIP_TILE, fit: "contain", poolSize: 2 });
+        let index = 0;
+        for await (const frame of sink.canvasesAtTimestamps(times)) {
+          const x = (index % SEEK_STRIP_COLUMNS) * STRIP_TILE.width;
+          const y = Math.floor(index / SEEK_STRIP_COLUMNS) * STRIP_TILE.height;
+          if (frame) context.drawImage(frame.canvas as CanvasImageSource, x, y);
+          index++;
+        }
+        const blob = await new Promise<Blob | null>((resolve) => grid.toBlob(resolve, "image/jpeg", 0.6));
+        return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+      })(),
+    ]);
+  } catch {
+    // Formats this platform can't decode.
+    return null;
+  } finally {
+    clearTimeout(timer);
     input.dispose();
   }
 }

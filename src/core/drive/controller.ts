@@ -262,6 +262,9 @@ const isTerminal = (status: UploadStatus) =>
   status === "done" || status === "failed" || status === "cancelled";
 
 const sizeOf = (parts: readonly StoredPart[]) => parts.reduce((sum, part) => sum + part.size, 0);
+/** Every message a file uses: its parts and its seek strip. */
+const messagesOf = (item: { parts?: StoredPart[]; strip?: StoredPart }): number[] =>
+  [...(item.parts ?? []), ...(item.strip ? [item.strip] : [])].map((part) => part.messageId);
 
 export class DriveController {
   private state = INITIAL;
@@ -284,6 +287,10 @@ export class DriveController {
   private readonly downloadJobs = new Map<string, DownloadJob>();
   /** Previews by the message holding a file's first part; stored files never change. */
   private readonly thumbnails = new Map<number, Promise<Uint8Array | null>>();
+  /** Seek strips by their message, kept like previews. */
+  private readonly strips = new Map<number, Promise<Uint8Array | null>>();
+  /** Seek strips being made for unfinished uploads, so a pause doesn't start one again. */
+  private readonly making = new Map<string, Promise<Uint8Array | null>>();
   /** Parts already stored for unfinished uploads, kept to resume from. */
   private readonly stored = new Map<string, StoredPart[]>();
   /**
@@ -459,6 +466,31 @@ export class DriveController {
       this.thumbnails.set(first.messageId, preview);
     }
     return preview;
+  };
+
+  /** A video's seek strip as JPEG bytes, or null when it has none. Fetched once per file, like previews. */
+  seekStrip = (item: DriveItem): Promise<Uint8Array | null> => {
+    const strip = item.strip;
+    if (!strip) return Promise.resolve(null);
+    let bytes = this.strips.get(strip.messageId);
+    if (!bytes) {
+      bytes = (async () => {
+        const out = new Uint8Array(strip.size);
+        let at = 0;
+        // More bytes than the catalog says throw here.
+        for await (const chunk of this.storage.files.downloadPart(strip.messageId)) {
+          out.set(chunk, at);
+          at += chunk.length;
+        }
+        if (at !== strip.size) throw new Error("The seek strip ended early.");
+        return out;
+      })().catch(() => {
+        this.strips.delete(strip.messageId);
+        return null;
+      });
+      this.strips.set(strip.messageId, bytes);
+    }
+    return bytes;
   };
 
   /**
@@ -860,8 +892,8 @@ export class DriveController {
 
   /** Deletes the messages of removed files, except those a copy still uses. */
   private async deleteOrphans(gone: DriveItem[]): Promise<void> {
-    const inUse = new Set(this.catalog.items.flatMap((item) => item.parts?.map((p) => p.messageId) ?? []));
-    const orphans = [...new Set(gone.flatMap((item) => item.parts?.map((p) => p.messageId) ?? []))].filter((m) => !inUse.has(m));
+    const inUse = new Set(this.catalog.items.flatMap(messagesOf));
+    const orphans = [...new Set(gone.flatMap(messagesOf))].filter((m) => !inUse.has(m));
     if (orphans.length) await this.storage.files.deleteMessages(orphans).catch(() => {});
   }
 
@@ -1124,7 +1156,8 @@ export class DriveController {
     for (const item of ids.map((id) => this.item(id))) {
       if (item.vault || item.shared || !item.parts?.length) continue;
       const plan = await this.vaultPlan(vaultKey, item.name, item.type ?? "", item.size);
-      this.enqueue(this.sourceOf(item), "/", { ...plan, replaces: { id: item.id, parts: item.parts } });
+      const parts = item.strip ? [...item.parts, item.strip] : item.parts;
+      this.enqueue(this.sourceOf(item), "/", { ...plan, replaces: { id: item.id, parts } });
     }
     void this.pump();
   };
@@ -1428,6 +1461,12 @@ export class DriveController {
     try {
       // Only the first part carries the preview; a missing one is no reason to fail.
       // Never for the vault: a preview would show what's inside.
+      let making = this.making.get(task.id);
+      if (!making && !plan?.vault && file.seekStrip) {
+        // Made while the parts are sent, from the file on this device.
+        making = file.seekStrip().catch(() => null);
+        this.making.set(task.id, making);
+      }
       const thumbnail = parts.length === 0 && !plan?.vault && file.thumbnail ? await file.thumbnail().catch(() => null) : null;
       for (let index = parts.length; index < ranges.length; index++) {
         const range = ranges[index];
@@ -1450,6 +1489,9 @@ export class DriveController {
         if (!abort.signal.aborted) progress(done);
       }
       abort.signal.throwIfAborted();
+      // shortcut: a strip stored before a failed log write is left behind, and a retry stores another; fine while they're ~200 KB.
+      const strip = making ? await this.storeStrip(file.name, making, abort.signal) : undefined;
+      abort.signal.throwIfAborted();
 
       const entry: CatalogEntry = plan?.vault
         ? { op: "vadd", id: task.id, sealed: plan.vault.sealed, at: this.now(), parts }
@@ -1462,6 +1504,7 @@ export class DriveController {
             folder: task.folder,
             at: this.now(),
             parts,
+            ...(strip && { strip }),
           };
       const text = encodeEntry(entry);
       if (text.length > MAX_ENTRY_LENGTH) throw new UploadError("The file name is too long to store.");
@@ -1476,6 +1519,7 @@ export class DriveController {
       if (plan?.replaces) await this.removeReplaced(plan.replaces);
       this.files.delete(task.id);
       this.stored.delete(task.id);
+      this.making.delete(task.id);
       this.plans.delete(task.id);
       this.forgetResume(task.id);
       this.update(task.id, { status: "done" });
@@ -1504,11 +1548,30 @@ export class DriveController {
       // The copy is saved either way; the original simply stays.
       return;
     }
-    const inUse = new Set(
-      [...this.catalog.items, ...this.catalog.vaultRecords].flatMap((item) => item.parts?.map((p) => p.messageId) ?? [])
-    );
+    const inUse = new Set([...this.catalog.items, ...this.catalog.vaultRecords].flatMap(messagesOf));
     const orphans = parts.map((p) => p.messageId).filter((m) => !inUse.has(m));
     if (orphans.length) await this.storage.files.deleteMessages(orphans).catch(() => {});
+  }
+
+  /** Uploads a seek strip once it's made: none, rather than a failed upload, if that goes wrong. */
+  private async storeStrip(name: string, making: Promise<Uint8Array | null>, signal: AbortSignal): Promise<StoredPart | undefined> {
+    if (signal.aborted) return undefined;
+    const stopped = new Promise<null>((resolve) => signal.addEventListener("abort", () => resolve(null), { once: true }));
+    const bytes = await Promise.race([making, stopped]);
+    if (!bytes?.length || signal.aborted || bytes.length > this.storage.files.maxPartBytes) return undefined;
+    try {
+      const messageId = await this.storage.files.uploadPart({
+        name: `${name}.seek.jpg`,
+        type: "image/jpeg",
+        source: { size: bytes.length, read: async (offset, length) => bytes.subarray(offset, offset + length) },
+        signal,
+      });
+      if (!signal.aborted) return { messageId, size: bytes.length };
+      await this.storage.files.deleteMessages([messageId]).catch(() => {});
+    } catch {
+      // Previews only: the file is stored without them.
+    }
+    return undefined;
   }
 
   /** The key `id`'s progress is kept under, worked out once: "" when it isn't kept. */
@@ -1545,6 +1608,7 @@ export class DriveController {
   private async discardParts(id: string): Promise<void> {
     const parts = this.stored.get(id);
     this.stored.delete(id);
+    this.making.delete(id);
     this.forgetResume(id);
     if (parts?.length) {
       await this.storage.files.deleteMessages(parts.map((p) => p.messageId)).catch(() => {});

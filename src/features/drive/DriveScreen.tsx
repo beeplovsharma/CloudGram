@@ -189,6 +189,8 @@ export interface DriveScreenProps {
     remux?: (item: DriveItem) => Promise<Remuxer | null>;
     /** Subtitles inside an MKV or WebM video while it's open. */
     embedded?: (item: DriveItem) => EmbeddedSubtitles | null;
+    /** A video's seek-bar previews as one JPEG grid, or null when it has none. */
+    seekStrip?: (item: DriveItem) => Promise<Uint8Array | null>;
   };
   transfer?: TransferStats | null;
   uploadSpeed?: { choice: SpeedChoice; active: TransferSpeed };
@@ -2158,6 +2160,7 @@ export function DriveScreen(props: DriveScreenProps) {
           subtitles={videoSubtitles}
           remux={media.remux}
           embedded={media.embedded}
+          seekStrip={media.seekStrip}
         />
       )}
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} version={appUpdate?.version} />
