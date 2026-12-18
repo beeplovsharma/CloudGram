@@ -18,14 +18,19 @@ export interface RawPreview {
 
 const RAW_PHOTO = /\.(arw|cr2|nef|dng)$/i;
 
-/** The directories sit near the start; this covers them in one read for every camera tried. */
-const HEAD_BYTES = 256 * 1024;
+/**
+ * The directories sit near the start; this covers them in one read for every
+ * camera tried, and in the ARWs tried the screen-size preview too, so a
+ * thumbnail is one read: Telegram queues reads of files over 20 MB two at a time.
+ */
+const HEAD_BYTES = 1024 * 1024;
 /** Enough of a JPEG to reach its frame header, past any EXIF and thumbnail before it. */
 const JPEG_HEAD_BYTES = 64 * 1024;
 const MAX_DIRECTORIES = 32;
 
 const TAG = {
   Compression: 0x0103,
+  Photometric: 0x0106,
   StripOffsets: 0x0111,
   Orientation: 0x0112,
   StripByteCounts: 0x0117,
@@ -34,13 +39,18 @@ const TAG = {
   JpegLength: 0x0202,
 };
 const SHORT = 3;
+/** Photometric values of sensor data, as against a picture: colour filter array, linear raw (DNG). */
+const SENSOR_DATA = [32803, 34892];
 
 export function isRawPhoto(name: string): boolean {
   return RAW_PHOTO.test(name);
 }
 
-/** Where the largest JPEG a browser can decode sits in the RAW file, or null when it has none. */
-export async function findRawPreview(read: ReadAt, size: number): Promise<RawPreview | null> {
+/**
+ * Where a JPEG a browser can decode sits in the RAW file, or null when it has
+ * none: the smallest at least `fit` px on its long side, else the largest.
+ */
+export async function findRawPreview(read: ReadAt, size: number, fit = Infinity): Promise<RawPreview | null> {
   const head = await read(0, Math.min(size, HEAD_BYTES));
   if (head.length < 8) return null;
   const little = head[0] === 0x49 && head[1] === 0x49; // "II"; "MM" is big-endian
@@ -82,7 +92,9 @@ export async function findRawPreview(read: ReadAt, size: number): Promise<RawPre
     if (value(TAG.JpegOffset) && value(TAG.JpegLength)) found.set(value(TAG.JpegOffset), value(TAG.JpegLength));
     // A whole JPEG as the directory's one strip (old-style 6, or 7); the frame check below drops lossless sensor data.
     const compression = value(TAG.Compression);
-    if ((compression === 6 || compression === 7) && entries.get(TAG.StripOffsets)?.count === 1 && value(TAG.StripByteCounts)) {
+    // Sensor data says so in its directory: passed over unread, as its frame header is past the head.
+    const sensor = SENSOR_DATA.includes(value(TAG.Photometric));
+    if ((compression === 6 || compression === 7) && !sensor && entries.get(TAG.StripOffsets)?.count === 1 && value(TAG.StripByteCounts)) {
       found.set(value(TAG.StripOffsets), value(TAG.StripByteCounts));
     }
     const subs = entries.get(TAG.SubIFDs);
@@ -95,35 +107,57 @@ export async function findRawPreview(read: ReadAt, size: number): Promise<RawPre
   }
 
   const largestFirst = [...found].filter(([offset, length]) => offset + length <= size).sort((a, b) => b[1] - a[1]);
+  let pick: RawPreview | null = null;
   for (const [offset, length] of largestFirst) {
-    if (isViewableJpeg(await read(offset, Math.min(length, JPEG_HEAD_BYTES)))) return { offset, length, orientation };
+    const frame = viewableJpegSize(await bytesAt(offset, Math.min(length, JPEG_HEAD_BYTES)));
+    if (!frame) continue;
+    const preview = { offset, length, orientation };
+    // Fewer bytes, fewer pixels: the rest are smaller still.
+    if (Math.max(frame.width, frame.height) < fit) return pick ?? preview;
+    pick = preview;
   }
-  return null;
+  return pick;
 }
 
-/** The RAW photo's preview as JPEG bytes, turned upright, or null when it has none. */
-export async function readRawPreview(read: ReadAt, size: number): Promise<Uint8Array | null> {
-  const preview = await findRawPreview(read, size);
-  return preview && withOrientation(await read(preview.offset, preview.length), preview.orientation);
+/** The RAW photo's preview as JPEG bytes, turned upright, or null when it has none. `fit` as for findRawPreview. */
+export async function readRawPreview(read: ReadAt, size: number, fit?: number): Promise<Uint8Array | null> {
+  // The preview often sits in the head findRawPreview reads first: taken from it, not read again.
+  let head: Uint8Array = new Uint8Array(0);
+  const fromHead: ReadAt = async (offset, length) => {
+    if (offset + length <= head.length) return head.subarray(offset, offset + length);
+    const bytes = await read(offset, length);
+    if (offset === 0) head = bytes;
+    return bytes;
+  };
+  const preview = await findRawPreview(fromHead, size, fit);
+  return preview && withOrientation(await fromHead(preview.offset, preview.length), preview.orientation);
 }
 
 /** A JPEG whose frame is baseline, extended or progressive: what browsers decode. Lossless (SOF3) and the rest aren't. */
 export function isViewableJpeg(bytes: Uint8Array): boolean {
-  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
+  return viewableJpegSize(bytes) !== null;
+}
+
+/** The pixel size of a JPEG browsers decode (see isViewableJpeg), or null for any other. */
+export function viewableJpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
   let at = 2;
   while (at + 4 <= bytes.length) {
-    if (bytes[at] !== 0xff) return false;
+    if (bytes[at] !== 0xff) return null;
     const marker = bytes[at + 1];
     if (marker === 0xff) {
       at++;
       continue;
     }
     // SOF0–SOF15, except DHT (C4), JPG (C8) and DAC (CC), which share the range.
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return marker <= 0xc2;
-    if (marker === 0xd9 || marker === 0xda) return false;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      // The frame header: length, precision, then height and width.
+      return marker <= 0xc2 ? { height: (bytes[at + 5] << 8) | bytes[at + 6], width: (bytes[at + 7] << 8) | bytes[at + 8] } : null;
+    }
+    if (marker === 0xd9 || marker === 0xda) return null;
     at += 2 + ((bytes[at + 2] << 8) | bytes[at + 3]);
   }
-  return false;
+  return null;
 }
 
 /**

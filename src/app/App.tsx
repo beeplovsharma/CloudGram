@@ -15,7 +15,7 @@ import { keepsTransfersGoing, reportTransfers } from "@/adapters/browser/android
 import type { LocalFile } from "@/core/ports/storage";
 import { buildSampleDrive } from "@/adapters/sample/sampleDrive";
 import { DEMO_NOTICES } from "@/adapters/telegram/demoAuth";
-import { DriveController } from "@/core/drive/controller";
+import { collectBytes, DriveController } from "@/core/drive/controller";
 import type { DriveItem } from "@/core/drive/types";
 import { fileKind, mediaType, ROOT, storageByKind, totalBytes } from "@/core/drive/view";
 import { MAX_SUBTITLE_BYTES } from "@/core/drive/subtitles";
@@ -368,16 +368,4 @@ export function App() {
       notice={demoMode ? DEMO_NOTICES[state.step] : undefined}
     />
   );
-}
-
-/** A read gathered into one array of bytes. */
-async function collectBytes(chunks: AsyncIterable<Uint8Array>, length: number): Promise<Uint8Array> {
-  const bytes = new Uint8Array(length);
-  let at = 0;
-  for await (const chunk of chunks) {
-    bytes.set(chunk.subarray(0, length - at), at);
-    at += chunk.length;
-    if (at >= length) break;
-  }
-  return bytes.subarray(0, Math.min(at, length));
 }

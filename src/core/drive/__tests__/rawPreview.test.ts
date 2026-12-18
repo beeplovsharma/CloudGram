@@ -5,7 +5,7 @@ const PREVIEW = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0, 0, 0xff, 0xc0, 0x00, 0x0
 const LOSSLESS = [0xff, 0xd8, 0xff, 0xc3, 0x00, 0x04, 0, 0, ...Array(200).fill(0), 0xff, 0xd9];
 
 /** A RAW-like TIFF: IFD0 holds the orientation and a preview JPEG; a SubIFD holds larger lossless sensor data. */
-function rawFile(little: boolean): Uint8Array {
+function rawFile(little: boolean, photometric?: number): Uint8Array {
   const bytes = new Uint8Array(1024);
   const view = new DataView(bytes.buffer);
   bytes.set(little ? [0x49, 0x49] : [0x4d, 0x4d]);
@@ -24,7 +24,8 @@ function rawFile(little: boolean): Uint8Array {
     view.setUint32(at + 2 + entries.length * 12, 0, little);
   };
   directory(8, [[0x112, 3, 6], [0x201, 4, 128], [0x202, 4, PREVIEW.length], [0x14a, 4, 64]]);
-  directory(64, [[0x103, 3, 7], [0x111, 4, 512], [0x117, 4, LOSSLESS.length]]);
+  const sensor: [number, number, number][] = [[0x103, 3, 7], [0x111, 4, 512], [0x117, 4, LOSSLESS.length]];
+  directory(64, photometric ? [...sensor, [0x106, 3, photometric]] : sensor);
   bytes.set(PREVIEW, 128);
   bytes.set(LOSSLESS, 512);
   return bytes;
@@ -36,6 +37,48 @@ describe("findRawPreview", () => {
   it.each([true, false])("finds the decodable preview, not the larger lossless data (little-endian: %s)", async (little) => {
     const bytes = rawFile(little);
     expect(await findRawPreview(reader(bytes), bytes.length)).toEqual({ offset: 128, length: PREVIEW.length, orientation: 6 });
+  });
+
+  it("with a fit, takes the smallest preview that fills it, else the largest, reading only the head", async () => {
+    /** A JPEG of `width` by `height`, `bytes` long. */
+    const jpeg = (width: number, height: number, bytes: number) => [
+      ...[0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, height >> 8, height & 0xff, width >> 8, width & 0xff, 0x01, 0x01, 0x11, 0x00],
+      ...Array(bytes - 15).fill(0),
+    ];
+    const previews = [jpeg(160, 120, 100), jpeg(1616, 1080, 400), jpeg(6000, 4000, 900)];
+    const file = new Uint8Array(4096);
+    const view = new DataView(file.buffer);
+    file.set([0x49, 0x49]);
+    view.setUint16(2, 42, true);
+    view.setUint32(4, 8, true);
+    let data = 256;
+    previews.forEach((preview, i) => {
+      const at = 8 + i * 40;
+      view.setUint16(at, 2, true);
+      [[0x201, data], [0x202, preview.length]].forEach(([tag, value], j) => {
+        view.setUint16(at + 2 + j * 12, tag, true);
+        view.setUint16(at + 4 + j * 12, 4, true);
+        view.setUint32(at + 6 + j * 12, 1, true);
+        view.setUint32(at + 10 + j * 12, value, true);
+      });
+      view.setUint32(at + 26, i < previews.length - 1 ? at + 40 : 0, true);
+      file.set(preview, data);
+      data += preview.length;
+    });
+    let reads = 0;
+    const read = (offset: number, length: number) => (reads++, reader(file)(offset, length));
+    const lengthFor = async (fit?: number) => (await findRawPreview(read, file.length, fit))?.length;
+    expect(await lengthFor(320)).toBe(400);
+    expect(await lengthFor(100)).toBe(100);
+    expect(await lengthFor(10_000)).toBe(900);
+    expect(await lengthFor()).toBe(900);
+    expect(reads).toBe(4);
+  });
+
+  it("passes over sensor data by its photometric tag", async () => {
+    const bytes = rawFile(true, 32803);
+    bytes[512 + 3] = 0xc0; // decodable, so only the tag rules it out
+    expect((await findRawPreview(reader(bytes), bytes.length))?.offset).toBe(128);
   });
 
   it("gives null for a file that isn't TIFF", async () => {

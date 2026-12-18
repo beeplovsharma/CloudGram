@@ -55,7 +55,8 @@ function viaImage(file: File): Promise<Uint8Array | null> {
 
 /** A RAW photo's preview, drawn from the JPEG inside it: browsers can't decode the RAW itself. */
 async function rawThumbnail(read: ReadAt, size: number): Promise<Uint8Array | null> {
-  const jpeg = await readRawPreview(read, size);
+  // The smallest that still fills a preview: decoding the full-size one takes far longer.
+  const jpeg = await readRawPreview(read, size, MAX_SIDE);
   if (!jpeg) return null;
   const bitmap = await createImageBitmap(new Blob([jpeg as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }));
   try {
