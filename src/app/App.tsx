@@ -15,10 +15,11 @@ import { keepsTransfersGoing, reportTransfers } from "@/adapters/browser/android
 import type { LocalFile } from "@/core/ports/storage";
 import { buildSampleDrive } from "@/adapters/sample/sampleDrive";
 import { DEMO_NOTICES } from "@/adapters/telegram/demoAuth";
-import { DriveController } from "@/core/drive/controller";
+import { collectBytes, DriveController } from "@/core/drive/controller";
 import type { DriveItem } from "@/core/drive/types";
 import { fileKind, mediaType, ROOT, storageByKind, totalBytes } from "@/core/drive/view";
 import { MAX_SUBTITLE_BYTES } from "@/core/drive/subtitles";
+import { isRawPhoto, readRawPreview } from "@/core/drive/rawPreview";
 import { LoginScreen } from "@/features/auth/LoginScreen";
 import { DriveScreen } from "@/features/drive/DriveScreen";
 import { usePreferences } from "./preferences";
@@ -98,8 +99,19 @@ function Drive({ preferences }: { preferences: Preferences }) {
       const chunks = drive.readRange(item, start, end, signal);
       return embedded.get(item.id)?.tap(start, chunks) ?? chunks;
     };
+    /** RAW photos show the JPEG inside them, which browsers can decode; only it and the directories are read. */
+    const previews = new Set<string>();
+    const openPreview = async (item: DriveItem) => {
+      const read = (offset: number, length: number) => collectBytes(drive.readRange(item, offset, offset + length), length);
+      const jpeg = await readRawPreview(read, item.size);
+      if (!jpeg) return null;
+      const url = URL.createObjectURL(new Blob([jpeg as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }));
+      previews.add(url);
+      return url;
+    };
     return {
       async open(item: DriveItem) {
+        if (isRawPhoto(item.name)) return openPreview(item);
         const watch = fileKind(item) === "videos" && isMatroska(item.name, mediaType(item)) && !embedded.has(item.id);
         if (watch) {
           embedded.set(
@@ -121,6 +133,7 @@ function Drive({ preferences }: { preferences: Preferences }) {
         return url;
       },
       release(url: string) {
+        if (previews.delete(url)) return URL.revokeObjectURL(url);
         streamer.close(url);
         const id = embeddedByUrl.get(url);
         if (id === undefined) return;
@@ -355,16 +368,4 @@ export function App() {
       notice={demoMode ? DEMO_NOTICES[state.step] : undefined}
     />
   );
-}
-
-/** A read gathered into one array of bytes. */
-async function collectBytes(chunks: AsyncIterable<Uint8Array>, length: number): Promise<Uint8Array> {
-  const bytes = new Uint8Array(length);
-  let at = 0;
-  for await (const chunk of chunks) {
-    bytes.set(chunk.subarray(0, length - at), at);
-    at += chunk.length;
-    if (at >= length) break;
-  }
-  return bytes.subarray(0, Math.min(at, length));
 }

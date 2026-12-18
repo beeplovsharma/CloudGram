@@ -114,7 +114,7 @@ export const FILE_KINDS: readonly FileKind[] = ["videos", "images", "documents",
 
 const KIND_EXTENSIONS: Record<Exclude<FileKind, "other">, string[]> = {
   videos: ["mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv", "flv", "3gp", "mpg", "mpeg", "ts"],
-  images: ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "svg", "tif", "tiff", "avif", "raw", "cr2", "nef", "dng", "psd"],
+  images: ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "svg", "tif", "tiff", "avif", "raw", "arw", "cr2", "nef", "dng", "psd"],
   documents: ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "odt", "ods", "odp", "csv", "epub", "pages", "numbers", "key"],
   audio: ["mp3", "m4a", "wav", "flac", "aac", "ogg", "opus", "wma", "aiff"],
   archives: ["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "iso", "dmg"],

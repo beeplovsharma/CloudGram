@@ -29,6 +29,7 @@ import {
   type CatalogEntry,
 } from "./catalog";
 import { hasPreview } from "./view";
+import { isRawPhoto, readRawPreview } from "./rawPreview";
 import {
   CHUNK,
   PLAIN_CHUNK,
@@ -261,6 +262,21 @@ export function copyName(name: string): string {
 const isTerminal = (status: UploadStatus) =>
   status === "done" || status === "failed" || status === "cancelled";
 
+/** Telegram's previews are at most this many px a side. */
+const RAW_PREVIEW_FIT = 320;
+
+/** A read gathered into one array of bytes. */
+export async function collectBytes(chunks: AsyncIterable<Uint8Array>, length: number): Promise<Uint8Array> {
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for await (const chunk of chunks) {
+    bytes.set(chunk.subarray(0, length - at), at);
+    at += chunk.length;
+    if (at >= length) break;
+  }
+  return bytes.subarray(0, Math.min(at, length));
+}
+
 const sizeOf = (parts: readonly StoredPart[]) => parts.reduce((sum, part) => sum + part.size, 0);
 
 export class DriveController {
@@ -452,7 +468,9 @@ export class DriveController {
     if (!first || !fetch || !hasPreview(item) || item.vault) return Promise.resolve(null);
     let preview = this.thumbnails.get(first.messageId);
     if (!preview) {
-      preview = fetch(first.messageId).catch(() => {
+      preview = fetch(first.messageId)
+        .then((stored) => stored ?? this.rawPreview(item))
+        .catch(() => {
         this.thumbnails.delete(first.messageId);
         return null;
       });
@@ -460,6 +478,16 @@ export class DriveController {
     }
     return preview;
   };
+
+  /**
+   * A RAW photo stored without a preview (uploaded before they got one): the
+   * camera's own JPEG inside it, the smallest that fills one, read by range.
+   */
+  private rawPreview(item: DriveItem): Promise<Uint8Array | null> {
+    if (!isRawPhoto(item.name)) return Promise.resolve(null);
+    const read = (offset: number, length: number) => collectBytes(this.readRange(item, offset, offset + length), length);
+    return readRawPreview(read, item.size, RAW_PREVIEW_FIT);
+  }
 
   /**
    * Reads bytes `start` up to `end` (exclusive) of a stored file, across its

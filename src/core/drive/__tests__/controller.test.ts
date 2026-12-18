@@ -782,6 +782,39 @@ describe("previews", () => {
   });
 });
 
+describe("RAW photos without a stored preview", () => {
+  it("show the camera's JPEG from inside the file, in one read, fetched once", async () => {
+    const jpeg = [0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x01, 0x2c, 0x01, 0x90, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9];
+    // A TIFF whose one directory points at that JPEG, as RAW photos keep theirs.
+    const bytes = new Uint8Array(64 + jpeg.length);
+    const view = new DataView(bytes.buffer);
+    bytes.set([0x49, 0x49]);
+    view.setUint16(2, 42, true);
+    view.setUint32(4, 8, true);
+    view.setUint16(8, 2, true);
+    [[0x201, 64], [0x202, jpeg.length]].forEach(([tag, value], i) => {
+      view.setUint16(10 + i * 12, tag, true);
+      view.setUint16(12 + i * 12, 4, true);
+      view.setUint32(14 + i * 12, 1, true);
+      view.setUint32(18 + i * 12, value, true);
+    });
+    bytes.set(jpeg, 64);
+    const storage = createMemoryStorage();
+    const download = vi.spyOn(storage.files, "downloadPart");
+    const { drive } = setup(storage);
+    await drive.load();
+    drive.upload([{ name: "DSC0001.ARW", type: "", size: bytes.length, read: async (offset, length) => bytes.slice(offset, offset + length) }], "/");
+    await settled(drive);
+    const [item] = drive.getState().items;
+    const before = download.mock.calls.length;
+    expect([...(await drive.thumbnail(item))!]).toEqual(jpeg);
+    // Telegram queues reads of large files: the directories and the JPEG come in one.
+    expect(download.mock.calls.length).toBe(before + 1);
+    await drive.thumbnail(item);
+    expect(download.mock.calls.length).toBe(before + 1);
+  });
+});
+
 describe("reading a range", () => {
   it("reads only the bytes asked for, across split parts", async () => {
     const storage = createMemoryStorage({ maxPartBytes: 1000 });
